@@ -235,6 +235,7 @@ func ChangeSiteMode(mode string) error {
 var companyMemberPerms = []string{
 	PermTasksCreate, PermTasksEdit, PermTasksComplete, PermTasksClaim,
 	PermTasksReorder, PermTasksStatus, PermTasksSprint, PermTimeWrite,
+	PermLocalAgentsUse,
 }
 
 // seedCompanySiteRoles prepares the site roles for company mode, where they are the

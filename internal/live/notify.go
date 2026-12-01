@@ -82,6 +82,8 @@ type TaskHookMeta struct {
 	MemberName       string
 	SprintID         int
 	SprintName       string
+	// ActorVia is "local_agent" when the actor's local AI agent made the change.
+	ActorVia string
 }
 
 func hookEvent(actorID, taskID, projectID int, typ string, meta *TaskHookMeta) hooks.Event {
@@ -107,6 +109,7 @@ func hookEvent(actorID, taskID, projectID int, typ string, meta *TaskHookMeta) h
 		ev.MemberName = meta.MemberName
 		ev.SprintID = meta.SprintID
 		ev.SprintName = meta.SprintName
+		ev.ActorVia = meta.ActorVia
 	}
 	return ev
 }

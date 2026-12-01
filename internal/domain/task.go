@@ -257,12 +257,12 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 		if err := runAfterInsert(ctx, pool, newID, in); err != nil {
 			return 0, err
 		}
-		_ = storage.LogTaskEvent(newID, userID, "created", map[string]interface{}{"parent_id": *in.ParentID})
+		logTaskEvent(ctx, newID, userID, "created", map[string]interface{}{"parent_id": *in.ParentID})
 		autoWatchTask(userID, newID)
 		if pid, ok := projectArg.(int); ok && pid > 0 {
-			NotifyProjectMembersTaskCreated(newID, userID, pid, title)
+			NotifyProjectMembersTaskCreated(newID, userID, pid, title, actorVia(ctx))
 		}
-		live.AfterTaskChange(userID, newID, live.TypeTaskCreated)
+		live.AfterTaskChangeMeta(userID, newID, live.TypeTaskCreated, viaHookMeta(ctx, nil))
 		return newID, nil
 	}
 
@@ -316,12 +316,12 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 	if err := runAfterInsert(ctx, pool, newID, in); err != nil {
 		return 0, err
 	}
-	_ = storage.LogTaskEvent(newID, userID, "created", nil)
+	logTaskEvent(ctx, newID, userID, "created", nil)
 	autoWatchTask(userID, newID)
 	if pid, ok := projectArg.(int); ok && pid > 0 {
-		NotifyProjectMembersTaskCreated(newID, userID, pid, title)
+		NotifyProjectMembersTaskCreated(newID, userID, pid, title, actorVia(ctx))
 	}
-	live.AfterTaskChange(userID, newID, live.TypeTaskCreated)
+	live.AfterTaskChangeMeta(userID, newID, live.TypeTaskCreated, viaHookMeta(ctx, nil))
 	return newID, nil
 }
 
@@ -787,7 +787,7 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 			return nil, err
 		}
 		if !sameNullFloat64(oldEstimate, newEstimate) {
-			_ = storage.LogTaskEvent(taskID, userID, "estimate_changed", estimateChangeMetadata(oldEstimate, newEstimate))
+			logTaskEvent(ctx, taskID, userID, "estimate_changed", estimateChangeMetadata(oldEstimate, newEstimate))
 		}
 	}
 
@@ -807,7 +807,7 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 				return nil, err
 			}
 			newRefinement = next
-			_ = storage.LogTaskEvent(taskID, userID, "refinement_changed", map[string]interface{}{"from": oldRefinement, "to": next})
+			logTaskEvent(ctx, taskID, userID, "refinement_changed", map[string]interface{}{"from": oldRefinement, "to": next})
 		}
 	}
 
@@ -845,7 +845,7 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 			return nil, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 		}
 		if afterTags, err := storage.GetTagsForTask(taskID); err == nil {
-			logTagChanges(taskID, userID, beforeTags, afterTags)
+			logTagChanges(ctx, taskID, userID, beforeTags, afterTags)
 			tagsChanged = !sameTagSet(beforeTags, afterTags)
 			tagIDsBefore, tagIDsAfter = tagIDList(beforeTags), tagIDList(afterTags)
 		} else {
@@ -873,21 +873,21 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 
 	if (completedTouched || statusTouched) && oldCompleted != completed {
 		if completed {
-			_ = storage.LogTaskEvent(taskID, userID, "completed", nil)
+			logTaskEvent(ctx, taskID, userID, "completed", nil)
 		} else {
-			_ = storage.LogTaskEvent(taskID, userID, "reopened", nil)
+			logTaskEvent(ctx, taskID, userID, "reopened", nil)
 		}
 		go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
-		afterCompletionChanged(userID, taskID, completed)
+		afterCompletionChanged(ctx, userID, taskID, completed)
 	}
 	if statusTouched && newStatusID != oldStatusID {
-		_ = storage.LogTaskEvent(taskID, userID, "status_changed", statusChangeMetadata(effectiveProjectID, oldStatusID, newStatusID))
+		logTaskEvent(ctx, taskID, userID, "status_changed", statusChangeMetadata(effectiveProjectID, oldStatusID, newStatusID))
 		if oldCompleted == completed {
 			go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
 		}
 	}
 	if newSprintID != oldSprintID {
-		_ = storage.LogTaskEvent(taskID, userID, "sprint_changed", sprintChangeMetadata(effectiveProjectID, oldSprintID, newSprintID))
+		logTaskEvent(ctx, taskID, userID, "sprint_changed", sprintChangeMetadata(effectiveProjectID, oldSprintID, newSprintID))
 	}
 
 	result.NewPriority = priority
@@ -905,14 +905,14 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 	statusChanged := statusTouched && newStatusID != oldStatusID
 	if statusChanged && !completedChanged {
 		_, to := statusHookNames(effectiveProjectID, oldStatusID, newStatusID)
-		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Status → "+to+": "+title, "")
+		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Status → "+to+": "+title, "", actorVia(ctx))
 	}
 	if dueChanged {
 		body := "Due date cleared"
 		if dueDate != "" {
 			body = "Due " + dueDate
 		}
-		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Due date changed: "+title, body)
+		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Due date changed: "+title, body, actorVia(ctx))
 	}
 
 	changed := make([]string, 0, 10)
@@ -963,7 +963,7 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 	}
 	changed = append(changed, fieldKeys...)
 
-	hookMeta := &live.TaskHookMeta{Changed: changed, FieldChanges: fieldChanges}
+	hookMeta := viaHookMeta(ctx, &live.TaskHookMeta{Changed: changed, FieldChanges: fieldChanges})
 	if statusChanged {
 		from, to := statusHookNames(effectiveProjectID, oldStatusID, newStatusID)
 		hookMeta.StatusChanged = true
@@ -1015,29 +1015,29 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		residualMeta.StatusChanged = hookMeta.StatusChanged
 		residualMeta.OldStatus = hookMeta.OldStatus
 		residualMeta.NewStatus = hookMeta.NewStatus
-		live.DispatchHook(userID, taskID, live.TypeTaskUpdated, residualMeta)
+		live.DispatchHook(userID, taskID, live.TypeTaskUpdated, viaHookMeta(ctx, residualMeta))
 	}
 	return result, nil
 }
 
 func logTaskFieldChanges(ctx context.Context, pool *pgxpool.Pool, taskID, userID int, oldTitle, newTitle string, oldPriority, newPriority int, oldDueDate, newDueDate string, oldParentID, newParentID sql.NullInt64) {
 	if oldTitle != newTitle {
-		_ = storage.LogTaskEvent(taskID, userID, "title_changed", map[string]interface{}{
+		logTaskEvent(ctx, taskID, userID, "title_changed", map[string]interface{}{
 			"from": oldTitle,
 			"to":   newTitle,
 		})
 	}
 	if oldPriority != newPriority {
-		_ = storage.LogTaskEvent(taskID, userID, "priority_changed", map[string]interface{}{
+		logTaskEvent(ctx, taskID, userID, "priority_changed", map[string]interface{}{
 			"from": priorityEventLabel(oldPriority),
 			"to":   priorityEventLabel(newPriority),
 		})
 	}
 	if oldDueDate != newDueDate {
-		_ = storage.LogTaskEvent(taskID, userID, "due_date_changed", dueDateChangeMetadata(oldDueDate, newDueDate))
+		logTaskEvent(ctx, taskID, userID, "due_date_changed", dueDateChangeMetadata(oldDueDate, newDueDate))
 	}
 	if !sameNullInt64(oldParentID, newParentID) {
-		_ = storage.LogTaskEvent(taskID, userID, "parent_changed", parentChangeMetadata(ctx, pool, oldParentID, newParentID))
+		logTaskEvent(ctx, taskID, userID, "parent_changed", parentChangeMetadata(ctx, pool, oldParentID, newParentID))
 	}
 }
 
@@ -1104,17 +1104,17 @@ func priorityEventLabel(p int) string {
 	}
 }
 
-func logTagChanges(taskID, userID int, before, after []storage.Tag) {
+func logTagChanges(ctx context.Context, taskID, userID int, before, after []storage.Tag) {
 	beforeMap := tagActivityMap(before)
 	afterMap := tagActivityMap(after)
 	for key, t := range afterMap {
 		if _, ok := beforeMap[key]; !ok {
-			_ = storage.LogTaskEvent(taskID, userID, "tag_added", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
+			logTaskEvent(ctx, taskID, userID, "tag_added", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
 		}
 	}
 	for key, t := range beforeMap {
 		if _, ok := afterMap[key]; !ok {
-			_ = storage.LogTaskEvent(taskID, userID, "tag_removed", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
+			logTaskEvent(ctx, taskID, userID, "tag_removed", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
 		}
 	}
 }
@@ -1352,7 +1352,7 @@ func SetTaskCompleted(ctx context.Context, userID, taskID int, completed bool) e
 			go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
 			live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
 			if oldCompleted != completed {
-				afterCompletionChanged(userID, taskID, completed)
+				afterCompletionChanged(ctx, userID, taskID, completed)
 			}
 			return nil
 		}
@@ -1375,20 +1375,20 @@ func SetTaskCompleted(ctx context.Context, userID, taskID int, completed bool) e
 	go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
 	live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
 	if oldCompleted != completed {
-		afterCompletionChanged(userID, taskID, completed)
+		afterCompletionChanged(ctx, userID, taskID, completed)
 	}
 	return nil
 }
 
-func dispatchCompletedHook(userID, taskID int, completed bool) {
+func dispatchCompletedHook(ctx context.Context, userID, taskID int, completed bool) {
 	typ := live.TypeTaskReopened
 	if completed {
 		typ = live.TypeTaskCompleted
 	}
-	live.DispatchHook(userID, taskID, typ, &live.TaskHookMeta{
+	live.DispatchHook(userID, taskID, typ, viaHookMeta(ctx, &live.TaskHookMeta{
 		StatusChanged: true,
 		Changed:       []string{"status"},
-	})
+	}))
 }
 
 func lookupTaskCompleted(taskID int) (bool, error) {

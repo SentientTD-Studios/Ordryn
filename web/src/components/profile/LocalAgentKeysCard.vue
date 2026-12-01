@@ -38,6 +38,7 @@ const limitName = computed(() => {
   if (minted.value) return minted.value.project_name ?? ''
   return projects.value.find((p) => p.id === projectId.value)?.name ?? ''
 })
+const hasBlockedProjects = computed(() => projects.value.some((p) => p.local_agents_allowed === false))
 const serverName = computed(() => localServerName(limitName.value, siteName.value))
 const snippets = computed(() =>
   localAgentSnippets(client.value, root.value, serverName.value, minted.value?.key, siteKeyEnvVar(siteName.value)),
@@ -123,8 +124,13 @@ onMounted(() => {
           <label class="form-label small mb-1" for="local-agent-project">Projects</label>
           <select id="local-agent-project" v-model="projectId" class="form-select form-select-sm">
             <option :value="null">All my projects</option>
-            <option v-for="p in projects" :key="p.id" :value="p.id">Only {{ p.name }}</option>
+            <option v-for="p in projects" :key="p.id" :value="p.id" :disabled="p.local_agents_allowed === false">
+              Only {{ p.name }}<template v-if="p.local_agents_allowed === false"> (local agents off)</template>
+            </option>
           </select>
+          <div v-if="hasBlockedProjects" class="form-text">
+            Projects marked off don't allow your local agent, and “All my projects” leaves them out.
+          </div>
         </div>
         <div class="col-md-2">
           <label class="form-label small mb-1" for="local-agent-expiry">Expires</label>

@@ -65,3 +65,21 @@ func priorityLabel(p int) string {
 		return "None"
 	}
 }
+
+// ActorViaLocalAgent is Event.ActorVia for a change a user's local AI agent made as them.
+const ActorViaLocalAgent = "local_agent"
+
+// messageVars is vars for rendering message text: a change made through a
+// local AI agent reads "{actor} (via AI agent)" wherever a template names the
+// actor. Structured fields keep the plain actor and actor_via.
+func messageVars(vars map[string]string) map[string]string {
+	if vars["actor_via"] != ActorViaLocalAgent || vars["actor"] == "" {
+		return vars
+	}
+	out := make(map[string]string, len(vars))
+	for k, v := range vars {
+		out[k] = v
+	}
+	out["actor"] = vars["actor"] + " (via AI agent)"
+	return out
+}

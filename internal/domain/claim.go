@@ -89,7 +89,6 @@ func checkClaimAccess(userID, taskID int, verb string) error {
 // already holds changes nothing; taking one from someone else needs
 // opts.TakeOver.
 func ClaimTaskForUser(ctx context.Context, userID, taskID int, opts ClaimOptions) error {
-	_ = ctx
 	if err := checkClaimAccess(userID, taskID, "claimed"); err != nil {
 		return err
 	}
@@ -128,18 +127,17 @@ func ClaimTaskForUser(ctx context.Context, userID, taskID int, opts ClaimOptions
 	if prev > 0 {
 		meta["previous_claimed_by"] = prev
 	}
-	_ = storage.LogTaskEvent(taskID, userID, "claimed", meta)
+	logTaskEvent(ctx, taskID, userID, "claimed", meta)
 	live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
-	live.DispatchHook(userID, taskID, live.TypeTaskClaimed, &live.TaskHookMeta{Changed: []string{"claimed_by"}})
+	live.DispatchHook(userID, taskID, live.TypeTaskClaimed, viaHookMeta(ctx, &live.TaskHookMeta{Changed: []string{"claimed_by"}}))
 	autoWatchTask(userID, taskID)
-	notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Claimed: "+taskTitleOrID(taskID), "")
+	notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Claimed: "+taskTitleOrID(taskID), "", actorVia(ctx))
 	return nil
 }
 
 // UnclaimTaskForUser clears claimed_by when the caller can write. Releasing
 // a task nobody holds changes nothing.
 func UnclaimTaskForUser(ctx context.Context, userID, taskID int, opts UnclaimOptions) error {
-	_ = ctx
 	if err := checkClaimAccess(userID, taskID, "unclaimed"); err != nil {
 		return err
 	}
@@ -164,9 +162,9 @@ func UnclaimTaskForUser(ctx context.Context, userID, taskID int, opts UnclaimOpt
 		}
 		return claimConflict(current, "This task was just claimed by %s.")
 	}
-	_ = storage.LogTaskEvent(taskID, userID, "unclaimed", map[string]interface{}{"previous_claimed_by": prev})
+	logTaskEvent(ctx, taskID, userID, "unclaimed", map[string]interface{}{"previous_claimed_by": prev})
 	live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
-	live.DispatchHook(userID, taskID, live.TypeTaskUnclaimed, &live.TaskHookMeta{Changed: []string{"claimed_by"}})
-	notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Unclaimed: "+taskTitleOrID(taskID), "")
+	live.DispatchHook(userID, taskID, live.TypeTaskUnclaimed, viaHookMeta(ctx, &live.TaskHookMeta{Changed: []string{"claimed_by"}}))
+	notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Unclaimed: "+taskTitleOrID(taskID), "", actorVia(ctx))
 	return nil
 }

@@ -223,6 +223,17 @@ Content-Type: application/json
                         <code>comments:write</code> only if the agent should update tasks or comment. Set <code>project_id</code>
                         to limit the key to one project: other projects' tasks then return 404 and lists are filtered to it.
                     </p>
+                    <p>
+                        A project can keep local agents out with its <code>local_agents_enabled</code> setting, or by leaving
+                        <code>local_agents:use</code> off a role. Projects show <code>local_agents_allowed</code> for you. A key
+                        limited to such a project gets 403 <code>agents_disabled</code>; a key for all your projects gets 404 for
+                        its tasks and lists leave it out.
+                    </p>
+                    <p>
+                        What the agent does is marked: comments carry <code>posted_via: "local_agent"</code>, task history
+                        events and notifications carry <code>actor_via: "local_agent"</code>, and the app shows them as
+                        <strong>via AI agent</strong> under your name.
+                    </p>
                     <pre class="api-docs-pre"><code>POST {{ basePath }}/api/v2/api-keys
 Content-Type: application/json
 

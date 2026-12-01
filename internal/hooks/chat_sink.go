@@ -38,6 +38,8 @@ type ChatEventPayload struct {
 	OldStatus   string `json:"old_status,omitempty"`
 	Actor       string `json:"actor,omitempty"`
 	ActorID     int    `json:"actor_id,omitempty"`
+	// ActorVia is "local_agent" when the actor's local AI agent did it as them.
+	ActorVia string `json:"actor_via,omitempty"`
 	Comment     string `json:"comment,omitempty"`
 	// Images are absolute URLs of the comment's images; Comment has them removed.
 	Images      []string `json:"images,omitempty"`
@@ -102,7 +104,7 @@ func HandleChatEvent(ev Event) {
 	payload := ChatEventPayload{
 		EventID: ev.EventID, Type: ev.Type, ProjectID: projectID, ProjectName: snap.ProjectName,
 		TaskID: taskID, Status: vars["status"], OldStatus: vars["old_status"],
-		Actor: vars["actor"], ActorID: ev.ActorID, Comment: vars["comment"], Images: imageURLs(vars), URL: vars["url"],
+		Actor: vars["actor"], ActorID: ev.ActorID, ActorVia: ev.ActorVia, Comment: vars["comment"], Images: imageURLs(vars), URL: vars["url"],
 		DueDate: vars["due_date"], ClaimedBy: vars["claimed_by"], Priority: vars["priority"],
 		Sprint: vars["sprint"], Member: vars["member"], Changed: vars["changed"], OccurredAt: vars["occurred_at"],
 	}

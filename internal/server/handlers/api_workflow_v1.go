@@ -126,6 +126,7 @@ func writeWorkflowDomainError(w http.ResponseWriter, err error) {
 }
 
 func projectToAPIJSON(p *storage.ProjectWithAccess) apiProjectJSON {
+	perms := storage.RolePermissionList(p.ID, p.Role)
 	mode := p.WorkflowMode
 	if mode == "" {
 		mode = storage.WorkflowClassic
@@ -147,7 +148,7 @@ func projectToAPIJSON(p *storage.ProjectWithAccess) apiProjectJSON {
 		AutoSprintLockDaysBefore: p.AutoSprintLockDaysBefore,
 		Role:                     p.Role,
 		RoleName:                 storage.RoleDisplayName(p.ID, p.Role),
-		Permissions:              storage.RolePermissionList(p.ID, p.Role),
+		Permissions:              perms,
 		OwnerEmail:               p.OwnerEmail,
 		OwnerUserName:            p.OwnerUserName,
 		OwnerUserID:              p.OwnerUserID,
@@ -155,10 +156,13 @@ func projectToAPIJSON(p *storage.ProjectWithAccess) apiProjectJSON {
 		OrganizationName:         p.OrganizationName,
 		OrgManaged:               p.OrgManaged,
 		Slug:                     p.Slug,
+		LocalAgentsEnabled:       p.LocalAgentsEnabled,
+		LocalAgentsAllowed:       p.Role != "" && storage.LocalAgentsAllowed(p.LocalAgentsEnabled, perms),
 	}
 }
 
 func projectStorageToAPIJSON(p *storage.Project, role string) apiProjectJSON {
+	perms := storage.RolePermissionList(p.ID, role)
 	mode := p.WorkflowMode
 	if mode == "" {
 		mode = storage.WorkflowClassic
@@ -180,12 +184,14 @@ func projectStorageToAPIJSON(p *storage.Project, role string) apiProjectJSON {
 		AutoSprintLockDaysBefore: p.AutoSprintLockDaysBefore,
 		Role:                     role,
 		RoleName:                 storage.RoleDisplayName(p.ID, role),
-		Permissions:              storage.RolePermissionList(p.ID, role),
+		Permissions:              perms,
 		OwnerUserID:              p.UserID,
 		OrganizationID:           p.OrganizationID,
 		OrganizationName:         "",
 		OrgManaged:               p.OrgManaged,
 		Slug:                     p.Slug,
+		LocalAgentsEnabled:       p.LocalAgentsEnabled,
+		LocalAgentsAllowed:       role != "" && storage.LocalAgentsAllowed(p.LocalAgentsEnabled, perms),
 	}
 }
 

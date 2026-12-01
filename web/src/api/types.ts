@@ -97,6 +97,10 @@ export type Project = {
   /** Caller pinned this project to their sidebar (set on project lists). */
   pinned?: boolean
   pin_position?: number
+  /** The project's switch for members' local AI agents. */
+  local_agents_enabled?: boolean
+  /** Whether the caller's own local AI agent may work here (switch and role permission). */
+  local_agents_allowed?: boolean
 }
 
 export type OrgImportMode = 'copy' | 'lock' | 'select'
@@ -216,6 +220,8 @@ export type TaskComment = {
   author_is_agent?: boolean
   /** True when a project automation rule wrote the comment (author_is_agent is also set). */
   author_is_system?: boolean
+  /** "local_agent" when the author's local AI agent posted it as them. */
+  posted_via?: string
   deleted: boolean
   deleted_at?: string | null
   deleted_by_user_id?: number
@@ -560,6 +566,8 @@ export type Notification = {
   task_id?: number | null
   project_name?: string
   actor_name?: string
+  /** "local_agent" when the actor's local AI agent did it as them. */
+  actor_via?: string
   read_at?: string | null
   created_at: string
 }
@@ -618,6 +626,8 @@ export type TaskEvent = {
   actor_user_id?: number
   actor_user_name?: string
   actor_email?: string
+  /** "local_agent" when the actor's local AI agent made the change. */
+  actor_via?: string
 }
 
 export type TaskList = {
@@ -1567,6 +1577,8 @@ export type APIKey = {
   scopes: string[]
   project_id: number | null
   project_name?: string
+  /** The key's project no longer lets your local agent in, so the key is refused until it does. */
+  project_blocked?: boolean
   expires_at: string | null
   expired: boolean
 }

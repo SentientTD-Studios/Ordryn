@@ -7,6 +7,7 @@ import { RouterLink } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 import { useSite } from '@/composables/useSite'
 import ProjectAgentEditor from '@/components/ProjectAgentEditor.vue'
+import ProjectLocalAgentsSetting from '@/components/ProjectLocalAgentsSetting.vue'
 import { useAuth } from '@/composables/useAuth'
 import {
   AGENT_RECIPES,
@@ -396,6 +397,8 @@ function openRunCount(agentId: number) {
           </li>
         </ul>
       </template>
+
+      <ProjectLocalAgentsSetting :project="project" @changed="emit('changed')" />
     </template>
   </div>
 </template>

@@ -115,6 +115,9 @@ type Event struct {
 	EventID          string
 	OccurredAt       time.Time
 	Immediate        bool // skip coalesce/quiet hours (test sends)
+
+	// ActorVia is "local_agent" when the actor's local AI agent did it as them.
+	ActorVia string
 }
 
 // FieldChange is an old/new pair included in structured JSON payloads.
@@ -200,6 +203,7 @@ func eventVars(ev Event, snap *storage.HookTaskSnapshot, actor string) map[strin
 		"project_id":   strconv.Itoa(snap.ProjectID),
 		"actor":        actor,
 		"actor_id":     strconv.Itoa(ev.ActorID),
+		"actor_via":    ev.ActorVia,
 		"url":          publicTaskURL(id),
 		"id":           strconv.Itoa(id),
 		"priority":     priorityLabel(snap.Priority),

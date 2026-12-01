@@ -33,6 +33,9 @@ type ListFilters struct {
 	// IncludeSubtasks flattens matching children into the top-level list
 	// instead of returning roots only. Used by dashboard due sections.
 	IncludeSubtasks bool
+	// ExcludeProjectIDs leaves out these projects' tasks, for a local AI agent
+	// whose owner can open projects that keep local agents out.
+	ExcludeProjectIDs []int
 }
 
 func (f ListFilters) projectCondition(tablePrefix string) string {
@@ -40,13 +43,28 @@ func (f ListFilters) projectCondition(tablePrefix string) string {
 	if tablePrefix != "" {
 		prefix = tablePrefix + "."
 	}
-	if f.ProjectFilter == nil {
+	cond := ""
+	if f.ProjectFilter != nil {
+		if *f.ProjectFilter == 0 {
+			cond = fmt.Sprintf(" AND (%sproject_id IS NULL)", prefix)
+		} else {
+			cond = fmt.Sprintf(" AND (%sproject_id = %d)", prefix, *f.ProjectFilter)
+		}
+	}
+	return cond + excludeProjectsSQL(prefix, f.ExcludeProjectIDs)
+}
+
+// excludeProjectsSQL leaves out tasks in ids; personal tasks always stay.
+// The ids are ints, so writing them into the SQL is safe.
+func excludeProjectsSQL(prefix string, ids []int) string {
+	if len(ids) == 0 {
 		return ""
 	}
-	if *f.ProjectFilter == 0 {
-		return fmt.Sprintf(" AND (%sproject_id IS NULL)", prefix)
+	list := make([]string, len(ids))
+	for i, id := range ids {
+		list[i] = strconv.Itoa(id)
 	}
-	return fmt.Sprintf(" AND (%sproject_id = %d)", prefix, *f.ProjectFilter)
+	return fmt.Sprintf(" AND (%sproject_id IS NULL OR %sproject_id NOT IN (%s))", prefix, prefix, strings.Join(list, ","))
 }
 
 func (f ListFilters) statusCondition(tablePrefix string) string {

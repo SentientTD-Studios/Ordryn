@@ -33,6 +33,10 @@ const (
 	PermRefinementRun    = "refinement:facilitate"
 	PermRetroRun         = "retro:facilitate"
 	PermStandupRun       = "standup:facilitate"
+	// PermLocalAgentsUse lets a member's local AI agent work in the project. It is
+	// not "agents:local", the site permission to have a local agent key at all:
+	// company-mode site roles hold both kinds in one list.
+	PermLocalAgentsUse = "local_agents:use"
 
 	MaxProjectRoleSlugLen = 40
 	MaxProjectRoleNameLen = 80
@@ -97,6 +101,7 @@ var projectPermCatalog = []ProjectPermInfo{
 	{ID: PermRetroRun, Label: "Run retrospectives", Description: "Create, start, manage and end retrospectives", Group: "Ceremonies"},
 	{ID: PermStandupRun, Label: "Run standups", Description: "Create, start, manage and end standups", Group: "Ceremonies"},
 	{ID: PermProjectManage, Label: "Manage project", Description: "Members, invites, board columns, sprints, and project settings", Group: "Project"},
+	{ID: PermLocalAgentsUse, Label: "Use local AI agents", Description: "Let an AI agent on your own computer read and work on this project's tasks as you, while the project allows local agents", Group: "AI agents"},
 }
 
 var writeTaskPerms = []string{
@@ -183,6 +188,7 @@ func InvalidateSiteRoleCache() {
 	siteRoleCacheMu.Lock()
 	siteRoleCache = nil
 	siteRoleCacheMu.Unlock()
+	InvalidateLocalAgentAccess()
 }
 
 func loadSiteRoleCache() map[string]ProjectRoleDef {
@@ -1366,6 +1372,8 @@ func UpdateProjectRoleDef(id int, name, description *string, perms *[]string, so
 	}
 	if cur.ProjectID == nil && cur.OrganizationID == nil {
 		InvalidateSiteRoleCache()
+	} else if perms != nil {
+		InvalidateLocalAgentAccess()
 	}
 	return &d, nil
 }
@@ -1464,6 +1472,8 @@ func DeleteProjectRoleDef(id int) error {
 	}
 	if cur.ProjectID == nil && cur.OrganizationID == nil {
 		InvalidateSiteRoleCache()
+	} else {
+		InvalidateLocalAgentAccess()
 	}
 	return nil
 }

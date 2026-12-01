@@ -2,6 +2,7 @@
 import { onMounted, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import type { TaskEvent } from '@/api/types'
+import { actorWithVia, eventVia } from '@/utils/actorVia'
 
 const props = defineProps<{
   taskId: number
@@ -57,7 +58,7 @@ defineExpose({ refresh })
     <ul v-else-if="events.length" class="list-unstyled small mb-0">
       <li v-for="ev in events" :key="ev.id" class="mb-1">
         <span class="text-muted">{{ ev.created_at }}</span> — {{ ev.label }}
-        <span v-if="ev.actor_user_name || ev.actor_email"> · {{ ev.actor_user_name || ev.actor_email }}</span>
+        <span v-if="ev.actor_user_name || ev.actor_email"> · {{ actorWithVia(ev.actor_user_name || ev.actor_email, eventVia(ev)) }}</span>
       </li>
     </ul>
     <p v-else class="text-muted small mb-0">No activity recorded.</p>
@@ -69,7 +70,7 @@ defineExpose({ refresh })
       <ul v-else-if="events.length" class="list-unstyled small mb-0">
         <li v-for="ev in events" :key="ev.id" class="mb-1">
           <span class="text-muted">{{ ev.created_at }}</span> — {{ ev.label }}
-          <span v-if="ev.actor_user_name || ev.actor_email"> · {{ ev.actor_user_name || ev.actor_email }}</span>
+          <span v-if="ev.actor_user_name || ev.actor_email"> · {{ actorWithVia(ev.actor_user_name || ev.actor_email, eventVia(ev)) }}</span>
         </li>
       </ul>
       <p v-else class="text-muted small mb-0">No activity recorded.</p>

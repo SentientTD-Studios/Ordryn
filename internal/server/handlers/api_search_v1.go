@@ -75,6 +75,7 @@ func APIV1Search(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Search failed.")
 		return
 	}
+	projects = withoutProjects(projects, utils.LocalAgentBlockedProjectIDs(r))
 	scope := tasks.ResolveSearchScope(projects, q, projectID)
 	if projectID > 0 && len(scope.ProjectIDs) == 0 {
 		// Same answer for a missing project and one the caller can't open.

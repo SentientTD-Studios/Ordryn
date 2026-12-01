@@ -10,6 +10,7 @@ import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
 import { usePageActivity } from '@/composables/usePageActivity'
 import { projectRoute } from '@/utils/projectRoute'
+import { actorWithVia } from '@/utils/actorVia'
 import HeaderSearch from './HeaderSearch.vue'
 
 const emit = defineEmits<{
@@ -289,7 +290,7 @@ async function onLogout() {
                     loading="lazy"
                     decoding="async"
                   />
-                  <div v-if="n.actor_name" class="small text-muted mt-1">{{ n.actor_name }}</div>
+                  <div v-if="n.actor_name" class="small text-muted mt-1">{{ actorWithVia(n.actor_name, n.actor_via) }}</div>
                 </button>
               </div>
             </div>

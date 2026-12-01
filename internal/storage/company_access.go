@@ -91,6 +91,7 @@ func InvalidateCompanyRoleCache() {
 	companyRoleCacheMu.Lock()
 	companyRoleCache = map[int]SiteRole{}
 	companyRoleCacheMu.Unlock()
+	InvalidateLocalAgentAccess()
 }
 
 func cachedSiteRole(id int) (*SiteRole, error) {
@@ -501,7 +502,11 @@ func RecomputeCompanyProjectAccess(projectID int) error {
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	InvalidateLocalAgentAccess()
+	return nil
 }
 
 func keys(m map[int]companyAccess) []int {

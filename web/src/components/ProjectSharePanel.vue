@@ -142,7 +142,7 @@
         <ul class="list-unstyled small mb-0" v-if="events.length">
           <li v-for="ev in events" :key="ev.source + '-' + ev.id" class="mb-1 text-muted">
             <strong>{{ ev.label }}</strong>
-            <span v-if="ev.actor_user_name || ev.actor_email"> · {{ ev.actor_user_name || ev.actor_email }}</span>
+            <span v-if="ev.actor_user_name || ev.actor_email"> · {{ actorWithVia(ev.actor_user_name || ev.actor_email, eventVia(ev)) }}</span>
             · {{ formatTime(ev.created_at) }}
           </li>
         </ul>
@@ -157,6 +157,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api } from '@/api/client'
 import type { Project, ProjectEvent, ProjectInvite, ProjectMember, ProjectRoleDef, ShareLink } from '@/api/types'
+import { actorWithVia, eventVia } from '@/utils/actorVia'
 import { APIError } from '@/api/types'
 import { useToast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
