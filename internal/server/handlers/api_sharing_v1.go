@@ -546,6 +546,10 @@ func formatProjectEventLabel(eventType string, metadata map[string]interface{}) 
 		return "Description updated"
 	case "auto_sprint_settings_updated":
 		return "Auto-sprint settings updated"
+	case "local_agents_enabled":
+		return "Local AI agents allowed"
+	case "local_agents_disabled":
+		return "Local AI agents turned off"
 	case "github_repo_linked":
 		if full := metadataString(metadata, "full_name"); full != "" {
 			return "GitHub repo linked · " + full

@@ -33,6 +33,11 @@ func RunMigrations() error {
 		fmt.Printf("migration: CreateProjectsTable failed: %v\n", err)
 		errCount++
 	}
+	// Every project read selects local_agents_enabled, so add it before anything reads projects.
+	if err := MigrateProjectsAddLocalAgents(); err != nil {
+		fmt.Printf("migration: MigrateProjectsAddLocalAgents failed: %v\n", err)
+		errCount++
+	}
 
 	// Non-breaking column migrations
 	if err := MigrateUsersAddTimezone(); err != nil {
@@ -620,6 +625,16 @@ func RunMigrations() error {
 	}
 	if err := CreateChatServersTables(); err != nil {
 		fmt.Printf("migration: CreateChatServersTables failed: %v\n", err)
+		errCount++
+	}
+	// Needs task_comments, api_keys and user_notifications.
+	if err := MigrateLocalAgentAttribution(); err != nil {
+		fmt.Printf("migration: MigrateLocalAgentAttribution failed: %v\n", err)
+		errCount++
+	}
+	// Needs project_role_defs and roles, after every step that seeds roles.
+	if err := MigrateGrantLocalAgentsUse(); err != nil {
+		fmt.Printf("migration: MigrateGrantLocalAgentsUse failed: %v\n", err)
 		errCount++
 	}
 

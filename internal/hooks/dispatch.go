@@ -130,7 +130,7 @@ func deliverSite(entry extensions.Entry, site storage.ExtensionSettings, ev Even
 	}
 	actor := resolveActor(ev)
 	vars := eventVars(ev, ev.Snapshot, actor)
-	msg := Interpolate(tmpl, vars)
+	msg := Interpolate(tmpl, messageVars(vars))
 	send(entry, destContext{
 		ProjectID: 0,
 		UserID:    0,
@@ -157,7 +157,7 @@ func deliverProjectTeam(entry extensions.Entry, site storage.ExtensionSettings, 
 	}
 	actor := applyMentions(resolveActor(ev), dest.MentionMap)
 	vars := eventVars(ev, snap, actor)
-	msg := Interpolate(tmpl, vars)
+	msg := Interpolate(tmpl, messageVars(vars))
 	send(entry, destContext{
 		ProjectID: ev.ProjectID,
 		UserID:    0,
@@ -202,7 +202,7 @@ func deliverProjectMembers(entry extensions.Entry, site storage.ExtensionSetting
 		}
 		actor := applyMentions(resolveActor(ev), dest.MentionMap)
 		vars := eventVars(ev, snap, actor)
-		msg := Interpolate(tmpl, vars)
+		msg := Interpolate(tmpl, messageVars(vars))
 		send(entry, destContext{
 			ProjectID: ev.ProjectID,
 			UserID:    mem.UserID,
@@ -241,7 +241,7 @@ func deliverPersonal(entry extensions.Entry, site storage.ExtensionSettings, ev 
 	}
 	actor := resolveActor(ev)
 	vars := eventVars(ev, snap, actor)
-	msg := Interpolate(tmpl, vars)
+	msg := Interpolate(tmpl, messageVars(vars))
 	send(entry, destContext{
 		ProjectID: 0,
 		UserID:    ownerID,
@@ -607,7 +607,7 @@ func DeliverTestForUser(extensionID string, projectID, userID int, projectName s
 	if strings.TrimSpace(tmpl) == "" {
 		tmpl = "Task {name} updated to {status} in project {project}"
 	}
-	msg := Interpolate(tmpl, vars)
+	msg := Interpolate(tmpl, messageVars(vars))
 	_, err := deliverNow(entry, destContext{
 		ProjectID: projectID,
 		UserID:    userID,

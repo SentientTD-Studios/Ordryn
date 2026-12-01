@@ -217,7 +217,7 @@ func httpWebhookPayload(format, content, eventType string, vars map[string]strin
 			body.CallbackURL = vars["callback_url"]
 		}
 		if id := atoiSafe(vars["actor_id"]); id > 0 || vars["actor"] != "" {
-			body.ActorObj = &webhookActor{ID: id, Name: vars["actor"]}
+			body.ActorObj = &webhookActor{ID: id, Name: vars["actor"], Via: vars["actor_via"]}
 		}
 		if id := atoiSafe(vars["id"]); id > 0 || vars["task"] != "" {
 			body.TaskObj = &webhookTask{
@@ -295,6 +295,8 @@ type webhookJSONBody struct {
 type webhookActor struct {
 	ID   int    `json:"id,omitempty"`
 	Name string `json:"name,omitempty"`
+	// Via is "local_agent" when the actor's local AI agent did it as them.
+	Via string `json:"via,omitempty"`
 }
 
 type webhookTask struct {

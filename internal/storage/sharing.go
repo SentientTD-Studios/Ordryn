@@ -43,6 +43,7 @@ type ProjectWithAccess struct {
 	OrgManaged               bool
 	OrganizationName         string
 	Slug                     string
+	LocalAgentsEnabled       bool
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
 }
@@ -320,7 +321,8 @@ const projectAccessSelectCols = `p.id, p.user_id, p.name, COALESCE(p.description
 		       COALESCE(p.position, 0), COALESCE(p.archived, false), COALESCE(p.backlog_name, 'Backlog'),
 		       COALESCE(p.backlog_description, ''), COALESCE(p.auto_create_next_sprint, false),
 		       p.auto_sprint_length_days, p.auto_sprint_lock_days_before, p.created_at, p.updated_at,
-		       p.organization_id, COALESCE(p.org_managed, false), COALESCE(o.name, ''), COALESCE(p.slug, '')`
+		       p.organization_id, COALESCE(p.org_managed, false), COALESCE(o.name, ''), COALESCE(p.slug, ''),
+		       p.local_agents_enabled`
 
 func scanProjectWithAccess(row interface{ Scan(dest ...any) error }, p *ProjectWithAccess) error {
 	var length, lock sql.NullInt32
@@ -328,7 +330,7 @@ func scanProjectWithAccess(row interface{ Scan(dest ...any) error }, p *ProjectW
 	if err := row.Scan(
 		&p.ID, &p.UserID, &p.Name, &p.Description, &p.WorkflowMode, &p.Position,
 		&p.Archived, &p.BacklogName, &p.BacklogDescription, &p.AutoCreateNextSprint, &length, &lock,
-		&p.CreatedAt, &p.UpdatedAt, &orgID, &p.OrgManaged, &p.OrganizationName, &p.Slug,
+		&p.CreatedAt, &p.UpdatedAt, &orgID, &p.OrgManaged, &p.OrganizationName, &p.Slug, &p.LocalAgentsEnabled,
 		&p.Role, &p.OwnerEmail, &p.OwnerUserName, &p.OwnerUserID,
 	); err != nil {
 		return err
@@ -462,6 +464,9 @@ func UpsertProjectMember(projectID, userID int, role string) error {
 		INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
 		ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
 		projectID, userID, role)
+	if err == nil {
+		InvalidateLocalAgentAccess()
+	}
 	return err
 }
 
@@ -482,6 +487,7 @@ func RemoveProjectMember(projectID, userID int) error {
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("member not found or cannot remove owner")
 	}
+	InvalidateLocalAgentAccess()
 	return nil
 }
 

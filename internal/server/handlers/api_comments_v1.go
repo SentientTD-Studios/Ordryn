@@ -41,6 +41,9 @@ type apiTaskCommentJSON struct {
 	Reactions      []apiCommentReactionJSON `json:"reactions,omitempty"`
 	ResolvedAt     *string                  `json:"resolved_at,omitempty"`
 	ResolvedByName string                   `json:"resolved_by_name,omitempty"`
+
+	// PostedVia is "local_agent" when the author's local AI agent posted it as them.
+	PostedVia string `json:"posted_via,omitempty"`
 }
 
 type apiCommentReactionJSON struct {
@@ -91,6 +94,7 @@ func commentToAPIJSON(c storage.TaskComment) apiTaskCommentJSON {
 		AuthorRoleName:   c.AuthorRoleName,
 		AuthorIsAgent:    c.AuthorIsAgent,
 		AuthorIsSystem:   c.AuthorIsSystem,
+		PostedVia:        c.Via,
 	}
 	if c.EditedAt != nil {
 		s := c.EditedAt.UTC().Format(time.RFC3339)

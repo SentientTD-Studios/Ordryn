@@ -149,6 +149,11 @@ func CreateProjectFromTemplate(ctx context.Context, userID int, in FromTemplateI
 			warn("sprint settings: %v", err)
 		}
 	}
+	if !src.LocalAgentsEnabled {
+		if err := SetProjectLocalAgents(ctx, userID, proj.ID, false); err != nil {
+			warn("local AI agents: %v", err)
+		}
+	}
 
 	if rules, err := ListAutomationRules(userID, src.ID); err == nil {
 		for _, r := range rules {

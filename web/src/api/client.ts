@@ -1177,6 +1177,7 @@ export const api = {
       org_import?: OrgImportMode
       org_import_members?: OrgImportMember[]
       slug: string
+      local_agents_enabled: boolean
     }>,
   ) {
     return request<Project>(`/api/v2/projects/${id}`, {

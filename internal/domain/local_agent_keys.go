@@ -20,12 +20,16 @@ type CreateLocalAgentKeyInput struct {
 	ExpiresAt *time.Time
 }
 
-// localAgentKeyProjectAccess reports whether userID can open projectID.
-// Swappable in tests.
-var localAgentKeyProjectAccess = func(projectID, userID int) bool {
-	p, err := storage.GetAccessibleProjectByID(projectID, userID)
-	return err == nil && p != nil
-}
+// Project lookups for local agent keys, swappable in tests.
+var (
+	// localAgentKeyProjectAccess reports whether userID can open projectID.
+	localAgentKeyProjectAccess = func(projectID, userID int) bool {
+		p, err := storage.GetAccessibleProjectByID(projectID, userID)
+		return err == nil && p != nil
+	}
+	// localAgentKeyProjectAllowed reports whether the project lets userID's local agent in.
+	localAgentKeyProjectAllowed = storage.LocalAgentProjectAllowed
+)
 
 // NormalizeLocalAgentKeyInput validates in and returns its name and scopes.
 func NormalizeLocalAgentKeyInput(userID int, in CreateLocalAgentKeyInput, now time.Time) (string, []string, error) {
@@ -56,6 +60,9 @@ func NormalizeLocalAgentKeyInput(userID int, in CreateLocalAgentKeyInput, now ti
 	if in.ProjectID != nil {
 		if *in.ProjectID <= 0 || !localAgentKeyProjectAccess(*in.ProjectID, userID) {
 			return "", nil, fmt.Errorf("%w: project not found", ErrValidation)
+		}
+		if !localAgentKeyProjectAllowed(*in.ProjectID, userID) {
+			return "", nil, fmt.Errorf("%w: local AI agents are turned off for you in that project", ErrValidation)
 		}
 	}
 	if err := validateAPIKeyExpiry(in.ExpiresAt, now); err != nil {

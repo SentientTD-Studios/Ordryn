@@ -44,6 +44,9 @@ type TaskComment struct {
 	AuthorIsAgent bool
 	// AuthorIsSystem is true when a project automation rule wrote the comment.
 	AuthorIsSystem bool
+	// Via is how the author posted it: "" directly, or "local_agent" when their
+	// local AI agent posted it as them.
+	Via string
 	Links          []TaskCommentLink
 	// Filled by AttachCommentExtras.
 	Reactions        []CommentReaction
@@ -143,7 +146,7 @@ func scanTaskComment(row interface {
 		&c.ID, &c.TaskID, &c.UserID, &c.Body, &c.CreatedAt,
 		&deletedAt, &deletedBy, &deletedKind,
 		&editedAt, &c.EditedByUserID, &c.UserName, &c.EditedByUserName,
-		&c.AvatarURL, &c.AuthorIsAgent,
+		&c.AvatarURL, &c.AuthorIsAgent, &c.Via,
 	)
 	if err != nil {
 		return err
@@ -175,7 +178,8 @@ const taskCommentSelect = `SELECT c.id, c.task_id, COALESCE(c.user_id, 0), COALE
 		COALESCE(NULLIF(u.full_name, ''), NULLIF(u.user_name, ''), u.email, ''),
 		COALESCE(NULLIF(eu.full_name, ''), NULLIF(eu.user_name, ''), eu.email, ''),
 		COALESCE(u.avatar_url, ''),
-		COALESCE(u.is_agent, FALSE)
+		COALESCE(u.is_agent, FALSE),
+		COALESCE(c.via, '')
 	 FROM task_comments c
 	 LEFT JOIN users u ON u.id = c.user_id
 	 LEFT JOIN users eu ON eu.id = c.edited_by_user_id`
@@ -256,6 +260,12 @@ func GetTaskComment(commentID int) (*TaskComment, error) {
 
 // CreateTaskComment inserts a discussion post and returns it with author name.
 func CreateTaskComment(taskID, userID int, body string) (*TaskComment, error) {
+	return CreateTaskCommentVia(taskID, userID, body, "", 0)
+}
+
+// CreateTaskCommentVia is CreateTaskComment for a post the author made through
+// something acting as them: via is how ("local_agent"), viaKeyID the key used.
+func CreateTaskCommentVia(taskID, userID int, body, via string, viaKeyID int) (*TaskComment, error) {
 	pool, err := OpenDatabase()
 	if err != nil {
 		return nil, err
@@ -265,9 +275,9 @@ func CreateTaskComment(taskID, userID int, body string) (*TaskComment, error) {
 	body = strings.TrimSpace(body)
 	var id int
 	err = pool.QueryRow(context.Background(),
-		`INSERT INTO task_comments (task_id, user_id, body)
-		 VALUES ($1, $2, $3) RETURNING id`,
-		taskID, userID, body).Scan(&id)
+		`INSERT INTO task_comments (task_id, user_id, body, via, via_key_id)
+		 VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, 0)) RETURNING id`,
+		taskID, userID, body, via, viaKeyID).Scan(&id)
 	if err != nil {
 		return nil, err
 	}

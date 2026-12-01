@@ -440,7 +440,7 @@ func applyKanbanColumnMove(userID, taskID, projectID, newStatusID, oldStatusID i
 		} else {
 			_ = storage.LogTaskEvent(taskID, userID, "reopened", nil)
 		}
-		afterCompletionChanged(userID, taskID, st.IsDone)
+		afterCompletionChanged(context.Background(), userID, taskID, st.IsDone)
 	}
 	go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, st.IsDone)
 	from, to := statusHookNames(projectID, oldStatusID, newStatusID)
@@ -453,7 +453,7 @@ func applyKanbanColumnMove(userID, taskID, projectID, newStatusID, oldStatusID i
 	}
 	live.DispatchHook(userID, taskID, live.TypeTaskStatusChanged, meta)
 	if st.IsDone == oldCompleted {
-		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Status → "+to+": "+taskTitleOrID(taskID), "")
+		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Status → "+to+": "+taskTitleOrID(taskID), "", "")
 	}
 	return nil
 }

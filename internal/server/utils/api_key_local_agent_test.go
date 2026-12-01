@@ -34,6 +34,7 @@ func localStatus(t *testing.T, p *storage.APIKeyPrincipal, method, target, body 
 }
 
 func TestLocalAgentKeyAllowsTaskWork(t *testing.T) {
+	stubLocalAgentBlocked(t)
 	stubTaskProjects(t, map[int]int{100: 10, 200: 20})
 	p := localKey(0, allScopes...)
 	for _, c := range []struct{ method, target, body string }{
@@ -60,6 +61,7 @@ func TestLocalAgentKeyAllowsTaskWork(t *testing.T) {
 }
 
 func TestLocalAgentKeyDeniesAccountAndDestructiveRoutes(t *testing.T) {
+	stubLocalAgentBlocked(t)
 	stubTaskProjects(t, map[int]int{100: 10})
 	p := localKey(0, allScopes...)
 	for _, c := range []struct{ method, target string }{
@@ -101,6 +103,7 @@ func TestLocalAgentKeyDeniesAccountAndDestructiveRoutes(t *testing.T) {
 }
 
 func TestLocalAgentKeyEnforcesScopes(t *testing.T) {
+	stubLocalAgentBlocked(t)
 	stubTaskProjects(t, map[int]int{100: 10})
 	readOnly := localKey(0, storage.APIScopeTasksRead)
 	for _, c := range []struct{ method, target, body string }{

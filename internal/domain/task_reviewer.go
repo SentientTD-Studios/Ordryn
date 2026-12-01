@@ -18,7 +18,6 @@ const NotificationReviewRequested = "review_requested"
 // username. They must be a person (not an agent or the system account) who can
 // see the task.
 func SetTaskReviewerForUser(ctx context.Context, userID, taskID, reviewerID int, reviewerName string) error {
-	_ = ctx
 	projectID, err := reviewerTaskAccess(userID, taskID, false)
 	if err != nil {
 		return err
@@ -52,12 +51,12 @@ func SetTaskReviewerForUser(ctx context.Context, userID, taskID, reviewerID int,
 	if prev > 0 {
 		meta["previous_reviewer_id"] = prev
 	}
-	_ = storage.LogTaskEvent(taskID, userID, "reviewer_set", meta)
+	logTaskEvent(ctx, taskID, userID, "reviewer_set", meta)
 	live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
-	live.DispatchHook(userID, taskID, live.TypeTaskUpdated, &live.TaskHookMeta{Changed: []string{"reviewer_id"}})
+	live.DispatchHook(userID, taskID, live.TypeTaskUpdated, viaHookMeta(ctx, &live.TaskHookMeta{Changed: []string{"reviewer_id"}}))
 	autoWatchTask(reviewerID, taskID)
 	if reviewerID != userID {
-		notifyReviewer(userID, taskID, projectID, reviewerID)
+		notifyReviewer(userID, taskID, projectID, reviewerID, actorVia(ctx))
 	}
 	return nil
 }
@@ -65,7 +64,6 @@ func SetTaskReviewerForUser(ctx context.Context, userID, taskID, reviewerID int,
 // ClearTaskReviewerForUser removes the reviewer. Editors can always clear it;
 // the reviewer can also step down without edit rights.
 func ClearTaskReviewerForUser(ctx context.Context, userID, taskID int) error {
-	_ = ctx
 	if _, err := reviewerTaskAccess(userID, taskID, true); err != nil {
 		return err
 	}
@@ -84,9 +82,9 @@ func ClearTaskReviewerForUser(ctx context.Context, userID, taskID int) error {
 	if err := storage.SetTaskReviewer(taskID, nil); err != nil {
 		return err
 	}
-	_ = storage.LogTaskEvent(taskID, userID, "reviewer_cleared", map[string]any{"previous_reviewer_id": prev})
+	logTaskEvent(ctx, taskID, userID, "reviewer_cleared", map[string]any{"previous_reviewer_id": prev})
 	live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
-	live.DispatchHook(userID, taskID, live.TypeTaskUpdated, &live.TaskHookMeta{Changed: []string{"reviewer_id"}})
+	live.DispatchHook(userID, taskID, live.TypeTaskUpdated, viaHookMeta(ctx, &live.TaskHookMeta{Changed: []string{"reviewer_id"}}))
 	return nil
 }
 
@@ -126,7 +124,7 @@ func validateReviewer(taskID, reviewerID int) error {
 	return nil
 }
 
-func notifyReviewer(actorID, taskID, projectID, reviewerID int) {
+func notifyReviewer(actorID, taskID, projectID, reviewerID int, actorVia string) {
 	delivered, err := storage.CreateUserNotificationsBulk([]storage.UserNotification{{
 		UserID:      reviewerID,
 		ActorUserID: actorID,
@@ -134,6 +132,7 @@ func notifyReviewer(actorID, taskID, projectID, reviewerID int) {
 		ProjectID:   projectID,
 		TaskID:      taskID,
 		Title:       "Review requested: " + taskTitleOrID(taskID),
+		ActorVia:    actorVia,
 	}})
 	if err != nil {
 		log.Printf("reviewer: notify task %d: %v", taskID, err)

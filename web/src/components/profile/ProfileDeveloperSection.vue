@@ -165,7 +165,14 @@ onMounted(() => {
               </div>
               <div class="api-key-field">
                 <span class="api-key-field-label">Projects</span>
-                <span class="api-key-field-value">{{ key.project_id ? `Only ${key.project_name || `#${key.project_id}`}` : 'All my projects' }}</span>
+                <span class="api-key-field-value">
+                  {{ key.project_id ? `Only ${key.project_name || `#${key.project_id}`}` : 'All my projects' }}
+                  <span
+                    v-if="key.project_blocked"
+                    class="badge text-bg-warning ms-1"
+                    title="This project doesn't allow your local AI agent right now, so the key is refused until it does."
+                  >Blocked by project</span>
+                </span>
               </div>
               <div class="api-key-field">
                 <span class="api-key-field-label">Expires</span>

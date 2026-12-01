@@ -80,6 +80,11 @@ export function auditDetails(entry: AuditLike): { key: string; value: string }[]
     const v = meta[key]
     if (isChangeObject(v)) continue
     if (v === undefined || v === null || v === '') continue
+    if (key === 'via' && v === 'local_agent') {
+      // A local AI agent made the change as the actor.
+      out.push({ key, value: 'AI agent' })
+      continue
+    }
     out.push({ key, value: formatAuditValue(v) })
   }
   return out

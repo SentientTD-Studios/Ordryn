@@ -1368,7 +1368,7 @@ func applyAutomationAction(sys int, rule *storage.AutomationRule, a AutomationAc
 				live.Push(live.Event{Type: live.TypeNotificationCreated, TaskID: taskID}, []int{snap.ClaimedBy})
 			}
 		} else {
-			notifyTaskWatchers(sys, taskID, NotificationTaskActivity, msg, body)
+			notifyTaskWatchers(sys, taskID, NotificationTaskActivity, msg, body, "")
 		}
 		return &AutomationChange{Action: a.Type, Field: a.Target, To: msg}, nil
 
@@ -1427,7 +1427,7 @@ func assignTaskAsAutomation(sys, taskID, assigneeID, prev int) error {
 	}); err == nil {
 		live.Push(live.Event{Type: live.TypeNotificationCreated, TaskID: taskID}, []int{assigneeID})
 	}
-	notifyTaskWatchers(sys, taskID, NotificationTaskActivity, "Claimed: "+taskTitleOrID(taskID), "")
+	notifyTaskWatchers(sys, taskID, NotificationTaskActivity, "Claimed: "+taskTitleOrID(taskID), "", "")
 	return nil
 }
 

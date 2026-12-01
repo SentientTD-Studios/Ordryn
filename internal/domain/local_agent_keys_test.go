@@ -11,9 +11,11 @@ import (
 )
 
 func TestNormalizeLocalAgentKeyInput(t *testing.T) {
-	prev := localAgentKeyProjectAccess
-	localAgentKeyProjectAccess = func(projectID, userID int) bool { return projectID == 10 && userID == 7 }
-	t.Cleanup(func() { localAgentKeyProjectAccess = prev })
+	prev, prevAllowed := localAgentKeyProjectAccess, localAgentKeyProjectAllowed
+	// User 7 can open projects 10 and 11; project 11 keeps local agents out.
+	localAgentKeyProjectAccess = func(projectID, userID int) bool { return (projectID == 10 || projectID == 11) && userID == 7 }
+	localAgentKeyProjectAllowed = func(projectID, userID int) bool { return projectID == 10 && userID == 7 }
+	t.Cleanup(func() { localAgentKeyProjectAccess, localAgentKeyProjectAllowed = prev, prevAllowed })
 	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	ptr := func(n int) *int { return &n }
 
@@ -40,6 +42,7 @@ func TestNormalizeLocalAgentKeyInput(t *testing.T) {
 		{CreateLocalAgentKeyInput{Name: "x", Scopes: []string{"admin"}}, "unknown scope"},
 		{CreateLocalAgentKeyInput{Name: "x", ProjectID: ptr(20)}, "project not found"},
 		{CreateLocalAgentKeyInput{Name: "x", ProjectID: ptr(0)}, "project not found"},
+		{CreateLocalAgentKeyInput{Name: "x", ProjectID: ptr(11)}, "turned off"},
 		{CreateLocalAgentKeyInput{Name: "x", ExpiresAt: &past}, "future"},
 	} {
 		_, _, err := NormalizeLocalAgentKeyInput(7, c.in, now)

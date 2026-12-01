@@ -35,6 +35,13 @@ info:
     account settings. When limited, tasks in other projects return 404 and
     lists are filtered to the project.
 
+    A project can keep local agents out: its `local_agents_enabled` switch, and
+    the `local_agents:use` permission on the owner's role there. A key limited
+    to such a project gets 403 `agents_disabled` on every request. A key for
+    all projects gets 404 for that project's tasks and lookups and cannot
+    create or move tasks into it, and lists (tasks, search, projects, tags)
+    leave it out.
+
     Rate limits (per user, token bucket; with the Postgres state store, per app instance). Reads and writes are independent.
     Bearer API keys: 120 GET/min (~2/sec) and 60 writes/min (~1/sec).
     SPA session cookies use a higher budget (600 GET/min, 240 writes/min) so the
@@ -1902,8 +1909,9 @@ paths:
         `kind: "local_agent"` makes a key for an AI agent on your machine: it
         acts as you but only through the task allowlist, within `scopes`
         (default `["tasks:read"]`; `tasks:read` is required) and, if
-        `project_id` is set, one project you belong to. Local agent keys and
-        project keys cannot create keys.
+        `project_id` is set, one project you belong to that lets your local
+        agent in (400 otherwise; see `local_agents_allowed` on the project).
+        Local agent keys and project keys cannot create keys.
       security:
         - SessionCookie: []
         - BearerAuth: []
@@ -12420,6 +12428,9 @@ components:
           description: The one project a local agent key is limited to
         project_name:
           type: string
+        project_blocked:
+          type: boolean
+          description: True when the key's project no longer lets your local agent in, so the key is refused (403 agents_disabled) until it does. Omitted when false.
         expires_at:
           type: string
           format: date-time
@@ -13247,6 +13258,12 @@ components:
         pin_position:
           type: integer
           description: Order among the caller's pinned projects (0 first); omitted when not pinned
+        local_agents_enabled:
+          type: boolean
+          description: The project's switch for members' local AI agents (local agent keys). Off keeps every member's local agent out. Project AI agent members are not affected.
+        local_agents_allowed:
+          type: boolean
+          description: Whether the caller's own local AI agent may work here, combining local_agents_enabled with the local_agents:use permission on the caller's role
 
     ProjectCreate:
       type: object
@@ -13321,6 +13338,9 @@ components:
           maxLength: 48
           pattern: "^[a-z0-9]+(?:-[a-z0-9]+)*$"
           description: Change the project's URL name (project managers). Lowercased; may not be only digits. The previous slug keeps resolving via GET /api/v2/projects/by-slug/{slug}. 409 when another project uses it.
+        local_agents_enabled:
+          type: boolean
+          description: Allow or keep out members' local AI agents (project managers). Turning it off stops local agent keys already made: at once on the instance that handled the change, and within 30 seconds on other app instances.
       description: At least one field required. Disabling kanban fails with 409 if the project has tasks.
 
     ProjectStatus:
@@ -13528,6 +13548,10 @@ components:
                 type: integer
               title:
                 type: string
+        posted_via:
+          type: string
+          enum: [local_agent]
+          description: Set when the author's local AI agent posted the comment as them (a local agent key). The SPA shows it as "via AI agent".
 
     TaskCommentRevision:
       type: object
@@ -14813,6 +14837,10 @@ components:
           type: string
         actor_name:
           type: string
+        actor_via:
+          type: string
+          enum: [local_agent]
+          description: Set when the actor's local AI agent did this as them.
         read_at:
           type: string
           nullable: true
@@ -15213,6 +15241,10 @@ components:
           type: string
         actor_email:
           type: string
+        actor_via:
+          type: string
+          enum: [local_agent]
+          description: Set when the actor's local AI agent made the change as them (also metadata.via).
 
     LiveEvent:
       type: object

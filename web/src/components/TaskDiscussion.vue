@@ -24,6 +24,7 @@ import {
 } from '@/utils/taskCommentBody'
 import { dropHasFiles, imageFileFromClipboard, imageFileFromDrop } from '@/utils/imageUpload'
 import { discussionAuthorLabel } from '@/utils/projectPerms'
+import { isViaAgent, VIA_AGENT_LABEL } from '@/utils/actorVia'
 
 const props = defineProps<{
   taskId: number
@@ -740,6 +741,11 @@ defineExpose({ reload, isDirty, flushUnsaved })
                     class="badge task-post-agent-badge flex-shrink-0"
                     title="Written by an AI agent, not a person"
                   ><i class="bi bi-robot me-1" aria-hidden="true" />AI agent</span>
+                  <span
+                    v-else-if="isViaAgent(c.posted_via)"
+                    class="badge task-post-agent-badge flex-shrink-0"
+                    :title="`Posted by ${authorLabel(c)}'s AI agent, not typed by them`"
+                  ><i class="bi bi-robot me-1" aria-hidden="true" />{{ VIA_AGENT_LABEL }}</span>
                 </div>
                 <div class="task-post-times">
                   <time class="task-post-time" :datetime="c.created_at">Posted {{ formatWhen(c.created_at) }}</time>

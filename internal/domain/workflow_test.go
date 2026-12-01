@@ -86,6 +86,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "projects: %v\n", err)
 		os.Exit(1)
 	}
+	if err := storage.MigrateProjectsAddLocalAgents(); err != nil {
+		fmt.Fprintf(os.Stderr, "projects local agents: %v\n", err)
+		os.Exit(1)
+	}
 	if err := storage.MigrateProjectsAddAutoSprintSettings(); err != nil {
 		fmt.Fprintf(os.Stderr, "auto sprint settings: %v\n", err)
 		os.Exit(1)
@@ -373,6 +377,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "api keys: %v\n", err)
 		os.Exit(1)
 	}
+	if err := storage.MigrateLocalAgentAttribution(); err != nil {
+		fmt.Fprintf(os.Stderr, "local agent attribution: %v\n", err)
+		os.Exit(1)
+	}
 	if err := storage.MigrateUsersAddIsBanned(); err != nil {
 		fmt.Fprintf(os.Stderr, "users.is_banned: %v\n", err)
 		os.Exit(1)
@@ -396,6 +404,10 @@ func TestMain(m *testing.M) {
 	}
 	if err := storage.MigrateGrantAgentPermissions(); err != nil {
 		fmt.Fprintf(os.Stderr, "agent permissions: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateGrantLocalAgentsUse(); err != nil {
+		fmt.Fprintf(os.Stderr, "local agents permission: %v\n", err)
 		os.Exit(1)
 	}
 

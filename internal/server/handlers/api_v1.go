@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -228,6 +229,10 @@ type apiProjectJSON struct {
 	Slug                     string   `json:"slug,omitempty"`
 	Pinned                   bool     `json:"pinned"`
 	PinPosition              *int     `json:"pin_position,omitempty"`
+	// LocalAgentsEnabled is the project's switch; LocalAgentsAllowed is whether
+	// the caller's own local AI agent may work here (switch and role permission).
+	LocalAgentsEnabled bool `json:"local_agents_enabled"`
+	LocalAgentsAllowed bool `json:"local_agents_allowed"`
 }
 
 type apiTagCreateRequest struct {
@@ -266,6 +271,7 @@ type apiProjectPatchRequest struct {
 	OrgImport                string               `json:"org_import"`
 	OrgImportMembers         []apiOrgImportMember `json:"org_import_members"`
 	Slug                     *string              `json:"slug"`
+	LocalAgentsEnabled       *bool                `json:"local_agents_enabled"`
 }
 
 func orgImportMembersFromAPI(in []apiOrgImportMember) []storage.OrgImportMember {
@@ -316,6 +322,8 @@ type apiTaskEventJSON struct {
 	ActorUserID   int                    `json:"actor_user_id,omitempty"`
 	ActorUserName string                 `json:"actor_user_name,omitempty"`
 	ActorEmail    string                 `json:"actor_email,omitempty"`
+	// ActorVia is "local_agent" when the actor's local AI agent made the change.
+	ActorVia string `json:"actor_via,omitempty"`
 }
 
 func tagToAPIJSON(t storage.Tag) apiTagJSON {
@@ -606,6 +614,7 @@ func apiV1ListTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	tz := GetUserTimezoneByID(userID)
 	fc := filterContextFromRequest(r)
+	fc.ExcludeProjectIDs = utils.LocalAgentBlockedProjectIDs(r)
 	page := fc.Page
 	if page <= 0 {
 		page = 1
@@ -634,7 +643,7 @@ func apiV1ListTasks(w http.ResponseWriter, r *http.Request) {
 	sprintFilter := parseSprintFilter(fc.Sprint)
 	filters := fc.ToListFilters()
 	includeRemoved := tasks.IsRemovedTagFilter(filters)
-	completedCount, incompleteCount := completedIncompleteCounts(&userID, projectFilter, sprintFilter, includeRemoved)
+	completedCount, incompleteCount := completedIncompleteCounts(&userID, projectFilter, sprintFilter, includeRemoved, fc.ExcludeProjectIDs)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(apiTaskListResponse{
 		Tasks:           out,
@@ -1194,6 +1203,7 @@ func apiV1TaskEvents(w http.ResponseWriter, r *http.Request, taskID int) {
 			ActorUserID:   ev.UserID,
 			ActorUserName: ev.ActorUserName,
 			ActorEmail:    ev.ActorEmail,
+			ActorVia:      metadataString(meta, "via"),
 		})
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1326,6 +1336,7 @@ func apiV1ListProjects(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to list projects.")
 		return
 	}
+	projects = withoutProjects(projects, utils.LocalAgentBlockedProjectIDs(r))
 	pins, err := storage.GetProjectPinPositions(userID)
 	if err != nil {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to list projects.")
@@ -1436,7 +1447,7 @@ func apiV1PatchProject(w http.ResponseWriter, r *http.Request, projectID int) {
 	}
 	hasOther := req.Name != nil || req.Description != nil || req.WorkflowMode != nil || req.BacklogName != nil || req.BacklogDescription != nil ||
 		req.AutoCreateNextSprint != nil || req.AutoSprintLengthDays.Set || req.AutoSprintLockDaysBefore.Set
-	if req.OrganizationID == nil && req.Slug == nil && !hasOther {
+	if req.OrganizationID == nil && req.Slug == nil && req.LocalAgentsEnabled == nil && !hasOther {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Nothing to update.")
 		return
 	}
@@ -1456,6 +1467,12 @@ func apiV1PatchProject(w http.ResponseWriter, r *http.Request, projectID int) {
 	}
 	if req.Slug != nil {
 		if _, err = domain.SetProjectSlug(r.Context(), userID, projectID, *req.Slug); err != nil {
+			writeProjectPatchError(w, err)
+			return
+		}
+	}
+	if req.LocalAgentsEnabled != nil {
+		if err = domain.SetProjectLocalAgents(r.Context(), userID, projectID, *req.LocalAgentsEnabled); err != nil {
 			writeProjectPatchError(w, err)
 			return
 		}
@@ -1634,8 +1651,12 @@ func apiV1ListTags(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to list tags.")
 		return
 	}
+	blocked := utils.LocalAgentBlockedProjectIDs(r)
 	out := make([]apiTagJSON, 0, len(tags))
 	for _, t := range tags {
+		if t.ProjectID != nil && slices.Contains(blocked, *t.ProjectID) {
+			continue
+		}
 		out = append(out, tagToAPIJSON(t))
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
