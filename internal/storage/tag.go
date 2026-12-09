@@ -1089,6 +1089,24 @@ func GetTagsForTasks(taskIDs []int) (map[int][]Tag, error) {
 	return result, nil
 }
 
+// CountVisibleTasksWithTag counts non-trashed tasks carrying tagID that userID
+// can see, applying the same visibility rules as task lists.
+func CountVisibleTasksWithTag(tagID, userID int) (int, error) {
+	pool, err := OpenDatabase()
+	if err != nil {
+		return 0, err
+	}
+	defer CloseDatabase(pool)
+
+	var n int
+	err = pool.QueryRow(context.Background(),
+		`SELECT COUNT(*) FROM task_tags tt
+		 JOIN tasks t ON t.id = tt.task_id
+		 WHERE tt.tag_id = $1 AND `+TaskVisibleCondition("t", "$2"),
+		tagID, userID).Scan(&n)
+	return n, err
+}
+
 func qualifyTagSelect(alias string) string {
 	return fmt.Sprintf(`%s.id, %s.user_id, %s.project_id, %s.name, COALESCE(%s.color, '#6c757d'), COALESCE(%s.protected, false)`,
 		alias, alias, alias, alias, alias, alias)

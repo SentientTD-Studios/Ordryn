@@ -427,6 +427,51 @@ func TestUpdateTagRecolorPreservesNameAndRenamePreservesColor(t *testing.T) {
 	}
 }
 
+func TestTagUsageCountSeesOnlyVisibleTasks(t *testing.T) {
+	ctx := context.Background()
+	proj, err := CreateProject(ctx, 1, "Tag Usage Proj", "")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	pid := proj.ID
+	tag, err := CreateTag(ctx, 1, "usage-tag", &pid)
+	if err != nil {
+		t.Fatalf("create tag: %v", err)
+	}
+
+	if _, err := CreateTask(ctx, 1, CreateTaskInput{Title: "Usage A", ProjectID: &pid, TagIDs: []int{tag.ID}}); err != nil {
+		t.Fatalf("create task A: %v", err)
+	}
+	if err := upsertTestMember(t, pid, 2, testRoleEditor); err != nil {
+		t.Fatalf("add editor: %v", err)
+	}
+	taskB, err := CreateTask(ctx, 2, CreateTaskInput{Title: "Usage B", ProjectID: &pid, TagIDs: []int{tag.ID}})
+	if err != nil {
+		t.Fatalf("create task B: %v", err)
+	}
+
+	// The tag owner and a project member both see every tagged task.
+	if n, err := TagUsageCount(ctx, 1, tag.ID); err != nil || n != 2 {
+		t.Fatalf("owner count=%d err=%v; want 2", n, err)
+	}
+	if n, err := TagUsageCount(ctx, 2, tag.ID); err != nil || n != 2 {
+		t.Fatalf("editor count=%d err=%v; want 2", n, err)
+	}
+
+	// Trashed tasks drop out of the count.
+	if _, err := TrashTasksForUser(ctx, 1, []int{taskB}); err != nil {
+		t.Fatalf("trash task B: %v", err)
+	}
+	if n, err := TagUsageCount(ctx, 1, tag.ID); err != nil || n != 1 {
+		t.Fatalf("owner count after trash=%d err=%v; want 1", n, err)
+	}
+
+	// A user who cannot access the tag gets ErrNotFound, not a count.
+	if _, err := TagUsageCount(ctx, 3, tag.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("non-member usage: err=%v want ErrNotFound", err)
+	}
+}
+
 func containsTagID(tags []storage.Tag, id int) bool {
 	for _, tg := range tags {
 		if tg.ID == id {
