@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -110,12 +111,22 @@ func UpdateTag(ctx context.Context, userID, tagID int, name, color *string) (*st
 		}
 	}
 	tag, err := storage.GetTag(tagID)
-	if err != nil {
+	if errors.Is(err, storage.ErrTagNotFound) {
 		return nil, ErrNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	ok, err := storage.UserCanManageTag(userID, *tag)
-	if err != nil || !ok {
-		if access, aerr := storage.UserCanAccessTag(userID, *tag); aerr == nil && access {
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		access, aerr := storage.UserCanAccessTag(userID, *tag)
+		if aerr != nil {
+			return nil, aerr
+		}
+		if access {
 			return nil, ErrForbidden
 		}
 		return nil, ErrNotFound
@@ -136,7 +147,7 @@ func UpdateTag(ctx context.Context, userID, tagID int, name, color *string) (*st
 		if strings.Contains(msg, "already exists") || strings.Contains(msg, "required") || strings.Contains(msg, "characters or less") {
 			return nil, fmt.Errorf("%w: %s", ErrValidation, msg)
 		}
-		if strings.Contains(msg, "not found") {
+		if errors.Is(err, storage.ErrTagNotFound) {
 			return nil, ErrNotFound
 		}
 		return nil, err
@@ -153,12 +164,22 @@ func RenameTag(ctx context.Context, userID, tagID int, name string) (*storage.Ta
 func DeleteTag(ctx context.Context, userID, tagID int) error {
 	_ = ctx
 	tag, err := storage.GetTag(tagID)
-	if err != nil {
+	if errors.Is(err, storage.ErrTagNotFound) {
 		return ErrNotFound
 	}
+	if err != nil {
+		return err
+	}
 	ok, err := storage.UserCanManageTag(userID, *tag)
-	if err != nil || !ok {
-		if access, aerr := storage.UserCanAccessTag(userID, *tag); aerr == nil && access {
+	if err != nil {
+		return err
+	}
+	if !ok {
+		access, aerr := storage.UserCanAccessTag(userID, *tag)
+		if aerr != nil {
+			return aerr
+		}
+		if access {
 			return ErrForbidden
 		}
 		return ErrNotFound
@@ -166,7 +187,11 @@ func DeleteTag(ctx context.Context, userID, tagID int) error {
 	if tag.Protected || storage.IsSystemTagName(tag.Name) {
 		return fmt.Errorf("%w: cannot delete a protected tag", ErrValidation)
 	}
-	return storage.DeleteTag(tagID)
+	err = storage.DeleteTag(tagID)
+	if errors.Is(err, storage.ErrTagNotFound) {
+		return ErrNotFound
+	}
+	return err
 }
 
 // TagUsageCount returns how many tasks the user can see carry the tag.
@@ -174,7 +199,10 @@ func DeleteTag(ctx context.Context, userID, tagID int) error {
 func TagUsageCount(ctx context.Context, userID, tagID int) (int, error) {
 	_ = ctx
 	if _, err := storage.GetTagByID(tagID, userID); err != nil {
-		return 0, ErrNotFound
+		if errors.Is(err, storage.ErrTagNotFound) {
+			return 0, ErrNotFound
+		}
+		return 0, err
 	}
 	return storage.CountVisibleTasksWithTag(tagID, userID)
 }

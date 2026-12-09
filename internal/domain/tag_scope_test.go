@@ -472,6 +472,39 @@ func TestTagUsageCountSeesOnlyVisibleTasks(t *testing.T) {
 	}
 }
 
+func TestUpdateAndDeleteTagByNonMemberIsNotFound(t *testing.T) {
+	ctx := context.Background()
+	proj, err := CreateProject(ctx, 1, "Tag NonMember Proj", "")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	pid := proj.ID
+	tag, err := CreateTag(ctx, 1, "members-only", &pid)
+	if err != nil {
+		t.Fatalf("create tag: %v", err)
+	}
+
+	newName := "renamed"
+	newColor := "#dc3545"
+	if strings.EqualFold(tag.Color, newColor) {
+		newColor = "#0d6efd"
+	}
+	if _, err := UpdateTag(ctx, 3, tag.ID, &newName, &newColor); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("non-member update: err=%v want ErrNotFound", err)
+	}
+	if err := DeleteTag(ctx, 3, tag.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("non-member delete: err=%v want ErrNotFound", err)
+	}
+
+	got, err := storage.GetTag(tag.ID)
+	if err != nil {
+		t.Fatalf("get tag after attempts: %v", err)
+	}
+	if got.Name != "members-only" || strings.EqualFold(got.Color, newColor) {
+		t.Fatalf("tag changed despite not found: %+v", got)
+	}
+}
+
 func containsTagID(tags []storage.Tag, id int) bool {
 	for _, tg := range tags {
 		if tg.ID == id {
