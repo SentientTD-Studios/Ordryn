@@ -387,6 +387,10 @@ func GetAccessibleProjects(userID int) ([]ProjectWithAccess, error) {
 	return out, nil
 }
 
+// ErrProjectNotFound marks the zero-rows case of GetAccessibleProjectByID so
+// callers can tell a missing or invisible project apart from a query failure.
+var ErrProjectNotFound = errors.New("project not found")
+
 // GetAccessibleProjectByID returns a project if the user is owner or member.
 func GetAccessibleProjectByID(projectID, userID int) (*ProjectWithAccess, error) {
 	pool, err := OpenDatabase()
@@ -408,7 +412,7 @@ func GetAccessibleProjectByID(projectID, userID int) (*ProjectWithAccess, error)
 		projectID, userID, IsSystemUser(userID)), &p)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("project not found")
+			return nil, ErrProjectNotFound
 		}
 		return nil, err
 	}

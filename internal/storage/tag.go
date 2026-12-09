@@ -49,6 +49,10 @@ func IsSystemTagName(name string) bool {
 	return IsRemovedTagName(name) || IsArchivedTagName(name)
 }
 
+// ErrTagNotFound marks the zero-rows case of tag lookups so callers can tell a
+// missing or invisible tag apart from a query failure, which they map to 500.
+var ErrTagNotFound = errors.New("tag not found")
+
 var tagPalette = []string{
 	"#6c757d", "#0d6efd", "#198754", "#dc3545",
 	"#fd7e14", "#6610f2", "#20c997", "#d63384",
@@ -534,9 +538,9 @@ func GetTag(id int) (*Tag, error) {
 		`SELECT `+tagSelectCols+` FROM tags WHERE id = $1`, id))
 	if err != nil {
 		if isNoRows(err) {
-			return nil, fmt.Errorf("tag not found")
+			return nil, ErrTagNotFound
 		}
-		return nil, fmt.Errorf("tag not found")
+		return nil, err
 	}
 	return &t, nil
 }
@@ -548,8 +552,11 @@ func GetTagByID(id, userID int) (*Tag, error) {
 		return nil, err
 	}
 	ok, err := UserCanAccessTag(userID, *t)
-	if err != nil || !ok {
-		return nil, fmt.Errorf("tag not found")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrTagNotFound
 	}
 	return t, nil
 }
@@ -560,8 +567,11 @@ func UserCanAccessTag(userID int, tag Tag) (bool, error) {
 		return tag.UserID == userID, nil
 	}
 	_, err := GetAccessibleProjectByID(*tag.ProjectID, userID)
-	if err != nil {
+	if errors.Is(err, ErrProjectNotFound) {
 		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	return true, nil
 }
@@ -572,8 +582,11 @@ func UserCanManageTag(userID int, tag Tag) (bool, error) {
 		return tag.UserID == userID, nil
 	}
 	proj, err := GetAccessibleProjectByID(*tag.ProjectID, userID)
-	if err != nil {
+	if errors.Is(err, ErrProjectNotFound) {
 		return false, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	return HasProjectPerm(proj.ID, proj.Role, PermProjectTags), nil
 }
@@ -816,7 +829,7 @@ func DeleteTag(id int) error {
 		return fmt.Errorf("failed to delete tag: %v", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("tag not found")
+		return ErrTagNotFound
 	}
 	return nil
 }
@@ -877,7 +890,7 @@ func UpdateTag(id int, name string, color string) error {
 		return fmt.Errorf("failed to update tag: %v", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("tag not found")
+		return ErrTagNotFound
 	}
 	return nil
 }
