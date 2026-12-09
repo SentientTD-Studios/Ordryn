@@ -65,4 +65,14 @@ func TestCommentReactionsAndResolve(t *testing.T) {
 	if err != nil || c.ResolvedAt != nil {
 		t.Fatalf("reopen: %+v %v", c, err)
 	}
+
+	// A viewer (no edit rights) may still resolve a question they authored.
+	q2, err := AddCommentForUser(ctx, 3, taskID, "Which environment should I test?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = ResolveCommentForUser(ctx, 3, taskID, q2.ID, true)
+	if err != nil || c.ResolvedAt == nil || c.ResolvedByUserID != 3 {
+		t.Fatalf("viewer self-resolve: %+v %v", c, err)
+	}
 }
