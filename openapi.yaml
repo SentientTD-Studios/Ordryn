@@ -7981,6 +7981,35 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
+  /api/v2/tags/{id}/usage:
+    parameters:
+      - $ref: "#/components/parameters/ID"
+    get:
+      tags: [Tags]
+      summary: Count tasks using a tag
+      description: >
+        Returns the number of tasks carrying the tag that the caller can see.
+        Trashed tasks are not counted. Tags the caller cannot access return 404.
+      security:
+        - SessionCookie: []
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Task count
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [task_count]
+                properties:
+                  task_count:
+                    type: integer
+                    minimum: 0
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
   /api/v2/saved-views:
     get:
       tags: [Saved Views]

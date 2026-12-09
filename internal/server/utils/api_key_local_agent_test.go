@@ -88,6 +88,7 @@ func TestLocalAgentKeyDeniesAccountAndDestructiveRoutes(t *testing.T) {
 		{http.MethodGet, "/api/v2/projects/10/members"},
 		{http.MethodPost, "/api/v2/projects/10/statuses"},
 		{http.MethodPost, "/api/v2/tags"},
+		{http.MethodGet, "/api/v2/tags/1/usage"},
 		{http.MethodGet, "/api/v2/agent"},
 		{http.MethodGet, "/api/v2/agent/runs"},
 		{http.MethodGet, "/api/v2/export"},

@@ -168,3 +168,13 @@ func DeleteTag(ctx context.Context, userID, tagID int) error {
 	}
 	return storage.DeleteTag(tagID)
 }
+
+// TagUsageCount returns how many tasks the user can see carry the tag.
+// Tags the user cannot access report ErrNotFound so their existence is not revealed.
+func TagUsageCount(ctx context.Context, userID, tagID int) (int, error) {
+	_ = ctx
+	if _, err := storage.GetTagByID(tagID, userID); err != nil {
+		return 0, ErrNotFound
+	}
+	return storage.CountVisibleTasksWithTag(tagID, userID)
+}

@@ -101,6 +101,7 @@ func TestProjectKeyDeniesEverythingElse(t *testing.T) {
 		{http.MethodGet, "/api/v2/export"},
 		{http.MethodPost, "/api/v2/import"},
 		{http.MethodGet, "/api/v2/tags"},
+		{http.MethodGet, "/api/v2/tags/1/usage"},
 		{http.MethodGet, "/api/v2/admin/users"},
 		{http.MethodGet, "/api/v2/notifications"},
 	}

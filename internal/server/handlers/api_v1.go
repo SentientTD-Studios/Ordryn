@@ -1639,9 +1639,22 @@ func APIV1TagsRouter(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	id, err := strconv.Atoi(sub)
+	parts := strings.Split(sub, "/")
+	id, err := strconv.Atoi(parts[0])
 	if err != nil || id <= 0 {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid tag id.")
+		return
+	}
+	if len(parts) == 2 && parts[1] == "usage" {
+		if r.Method != http.MethodGet {
+			utils.APIJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.")
+			return
+		}
+		apiV1TagUsage(w, r, id)
+		return
+	}
+	if len(parts) != 1 {
+		utils.APIJSONError(w, http.StatusNotFound, "not_found", "Not found.")
 		return
 	}
 	switch r.Method {
@@ -1778,6 +1791,25 @@ func apiV1DeleteTag(w http.ResponseWriter, r *http.Request, tagID int) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func apiV1TagUsage(w http.ResponseWriter, r *http.Request, tagID int) {
+	userID, ok := apiUserFromRequest(r)
+	if !ok {
+		utils.APIJSONError(w, http.StatusUnauthorized, "unauthorized", "Not authenticated.")
+		return
+	}
+	count, err := domain.TagUsageCount(r.Context(), userID, tagID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			utils.APIJSONError(w, http.StatusNotFound, "not_found", "Tag not found.")
+			return
+		}
+		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to load tag usage.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]int{"task_count": count})
 }
 
 // optionalFloat distinguishes omitted / null / value for JSON patch fields.

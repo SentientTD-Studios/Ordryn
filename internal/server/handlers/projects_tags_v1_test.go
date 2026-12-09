@@ -251,6 +251,54 @@ func TestAPIV1TagsPatchMethodRequiresID(t *testing.T) {
 	}
 }
 
+func TestAPIV1TagUsageUnauthorized(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/tags/1/usage", nil)
+	rec := httptest.NewRecorder()
+	APIV1TagsRouter(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
+}
+
+func TestAPIV1TagUsageMethodNotAllowed(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
+		req := httptest.NewRequest(method, "/api/v2/tags/1/usage", nil)
+		req = utils.SetAPIUserID(req, 1)
+		rec := httptest.NewRecorder()
+		APIV1TagsRouter(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s status = %d, want %d; body=%s", method, rec.Code, http.StatusMethodNotAllowed, rec.Body.String())
+		}
+	}
+}
+
+func TestAPIV1TagUsageInvalidID(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/tags/abc/usage", nil)
+	req = utils.SetAPIUserID(req, 1)
+	rec := httptest.NewRecorder()
+	APIV1TagsRouter(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+	var payload map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if payload["error"] != "invalid_request" {
+		t.Fatalf("error = %q, want invalid_request", payload["error"])
+	}
+}
+
+func TestAPIV1TagUsageNestedPathNotFound(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v2/tags/1/usage/extra", nil)
+	req = utils.SetAPIUserID(req, 1)
+	rec := httptest.NewRecorder()
+	APIV1TagsRouter(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+}
+
 func TestAPIV1ProjectsBacklogSprintEndpoints(t *testing.T) {
 	t.Run("patch project with blank backlog_name", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPatch, "/api/v2/projects/1", bytes.NewBufferString(`{"backlog_name":"   "}`))
