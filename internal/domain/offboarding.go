@@ -34,7 +34,10 @@ type OffboardResult struct {
 	ClaimsReassigned    int `json:"claims_reassigned"`
 	ClaimsReleased      int `json:"claims_released"`
 	ProjectsTransferred int `json:"projects_transferred"`
-	KeysRevoked         int `json:"keys_revoked"`
+	// ProjectsSkipped are owned projects left alone because the actor (not an
+	// admin) can't manage them.
+	ProjectsSkipped int `json:"projects_skipped"`
+	KeysRevoked     int `json:"keys_revoked"`
 }
 
 // OffboardingPreviewForUser returns what targetUserID still holds, for a people manager.
@@ -68,12 +71,21 @@ func OffboardAccountForUser(ctx context.Context, actorUserID, targetUserID int, 
 	if in.TransferProjects && in.SuccessorID <= 0 {
 		return nil, fmt.Errorf("%w: choose who takes over the projects", ErrValidation)
 	}
+	access, err := PeopleAccessFor(actorUserID)
+	if err != nil {
+		return nil, err
+	}
 	if in.SuccessorID > 0 {
 		if in.SuccessorID == targetUserID {
 			return nil, fmt.Errorf("%w: choose someone other than the person leaving", ErrValidation)
 		}
-		if storage.IsAgentUser(in.SuccessorID) || storage.IsUserBannedByID(in.SuccessorID) {
-			return nil, fmt.Errorf("%w: the successor must be an active person", ErrValidation)
+		if err := validateOffboardSuccessor(in.SuccessorID); err != nil {
+			return nil, err
+		}
+		// Naming yourself would let a people manager take over every project the
+		// departing person owns, including ones the manager can't see.
+		if in.SuccessorID == actorUserID && !access.Admin {
+			return nil, fmt.Errorf("%w: only an admin can hand someone's work to themselves", ErrForbidden)
 		}
 	}
 	summary, err := OffboardingPreviewForUser(ctx, actorUserID, targetUserID)
@@ -88,6 +100,12 @@ func OffboardAccountForUser(ctx context.Context, actorUserID, targetUserID int, 
 	res := &OffboardResult{}
 	if in.TransferProjects {
 		for _, pid := range summary.OwnedProjectIDs {
+			// People managers reach accounts, not projects: they only hand over
+			// projects they could manage themselves. Admins hand over all of them.
+			if !access.Admin && !actorCanManageProject(actorUserID, pid) {
+				res.ProjectsSkipped++
+				continue
+			}
 			if err := transferProjectTo(pid, in.SuccessorID, actorUserID); err != nil {
 				return res, fmt.Errorf("transfer project %d: %w", pid, err)
 			}
@@ -128,6 +146,26 @@ func OffboardAccountForUser(ctx context.Context, actorUserID, targetUserID int, 
 		res.KeysRevoked = n
 	}
 	return res, nil
+}
+
+// validateOffboardSuccessor requires an existing, active, non-guest person.
+func validateOffboardSuccessor(userID int) error {
+	bad := fmt.Errorf("%w: the successor must be an active person", ErrValidation)
+	if storage.IsSystemUser(userID) || storage.IsAgentUser(userID) || storage.IsUserBannedByID(userID) {
+		return bad
+	}
+	if p, err := storage.GetUserProfileByID(userID); err != nil || p == nil {
+		return bad
+	}
+	if storage.IsGuestUser(userID) {
+		return fmt.Errorf("%w: a guest can't take over someone's work", ErrValidation)
+	}
+	return nil
+}
+
+func actorCanManageProject(userID, projectID int) bool {
+	proj, err := storage.GetAccessibleProjectByID(projectID, userID)
+	return err == nil && storage.RoleCanManageProject(proj.ID, proj.Role)
 }
 
 func successorCanClaim(taskID, userID int) bool {

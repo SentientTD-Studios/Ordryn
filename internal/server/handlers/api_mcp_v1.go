@@ -34,6 +34,10 @@ var MCPSubrequestHandler http.Handler = http.DefaultServeMux
 
 var mcpProtocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 
+// maxMCPBatch caps a JSON-RPC batch (older clients only; current ones send one
+// request at a time).
+const maxMCPBatch = 20
+
 // mcpSiteName is the site name from Admin → Site settings, or "Ordryn".
 func mcpSiteName() string {
 	if s, err := storage.GetSiteSettings(); err == nil && s != nil {
@@ -602,6 +606,13 @@ func APIV1MCP(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(raw, &reqs); err != nil {
 			writeJSON(w, http.StatusBadRequest, mcpResponse{JSONRPC: "2.0", ID: json.RawMessage("null"),
 				Error: &mcpError{Code: -32700, Message: "Parse error"}})
+			return
+		}
+		// The rate limit counts one HTTP request, so a batch must not hide
+		// hundreds of tool calls inside it.
+		if len(reqs) > maxMCPBatch {
+			writeJSON(w, http.StatusBadRequest, mcpResponse{JSONRPC: "2.0", ID: json.RawMessage("null"),
+				Error: &mcpError{Code: -32600, Message: fmt.Sprintf("Invalid Request: at most %d requests per batch", maxMCPBatch)}})
 			return
 		}
 		out := make([]mcpResponse, 0, len(reqs))

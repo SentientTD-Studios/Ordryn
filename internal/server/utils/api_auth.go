@@ -299,6 +299,35 @@ func AuthSessionChain(handler http.HandlerFunc) http.HandlerFunc {
 	return RequireSessionOrAPIKey(handler)
 }
 
+// Account-security budget: each account gets AccountSecurityBurst attempts, then
+// one every AccountSecurityRefillSeconds. Enough for typos; far too slow to
+// guess a 6-digit code or a password online.
+const (
+	AccountSecurityBurst         = 10
+	AccountSecurityRefillSeconds = 30
+)
+
+// AccountSecurityChain wraps endpoints that check a password or an MFA code for
+// a signed-in account. They share one per-account budget, so a stolen session
+// or API key can't brute-force the code or password behind them.
+func AccountSecurityChain(handler http.HandlerFunc) http.HandlerFunc {
+	return RequireSessionOrAPIKey(
+		RateLimitMiddleware(AccountSecurityBurst, 1.0/AccountSecurityRefillSeconds, 3600,
+			KeyByAPIUserScope("account-security"))(handler))
+}
+
+// RequireBrowserSession rejects API keys: the wrapped endpoint changes how the
+// account signs in (MFA), which a key holder must not be able to undo.
+func RequireBrowserSession(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if GetAPIAuthKind(r) != AuthKindSession {
+			APIJSONError(w, http.StatusForbidden, "forbidden", "Do this from a signed-in browser session.")
+			return
+		}
+		handler(w, r)
+	}
+}
+
 // ParseAPIV1Subpath returns the path segment after /api/v2/<resource>/ or
 // the /api/v1 compatibility alias.
 func ParseAPIV1Subpath(r *http.Request, resource string) string {

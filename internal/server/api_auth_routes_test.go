@@ -44,6 +44,7 @@ var protectedWrappers = []string{
 	"AuthSessionChain",
 	"AuthMeChain",
 	"AdminAPIChain",
+	"AccountSecurityChain",
 	"InviteAPIChain",
 	"v1(",
 	"authPublic(",

@@ -265,6 +265,9 @@ func CreateAccountForUser(ctx context.Context, actorUserID int, in CreateAccount
 		if slices.Contains(role.Permissions, storage.SitePermUsersManage) && !access.Admin {
 			return nil, fmt.Errorf("%w: only an admin can create people managers", ErrForbidden)
 		}
+		if !access.Admin && !actorHoldsSitePerms(actorUserID, role.Permissions) {
+			return nil, fmt.Errorf("%w: you can only give a role whose permissions your own role has", ErrForbidden)
+		}
 		roleID = role.ID
 	}
 	if in.Guest {
@@ -365,13 +368,24 @@ func CanManageAccount(actorUserID int, access PeopleAccess, targetUserID int) bo
 	return canManageAccount(actorUserID, access, targetUserID) == nil
 }
 
+// actorHoldsSitePerms reports whether the actor's own role has every one of
+// perms, so a people manager can't hand out more than they hold.
+func actorHoldsSitePerms(actorUserID int, perms []string) bool {
+	for _, p := range perms {
+		if !storage.UserHasSitePermission(actorUserID, p) {
+			return false
+		}
+	}
+	return true
+}
+
 // PeopleTeamOption is a team the actor can add a new account to.
 type PeopleTeamOption struct {
 	storage.TeamRef
 }
 
 // PeopleFormOptions returns the teams and site roles the actor may use for a new account.
-func PeopleFormOptions(access PeopleAccess) ([]PeopleTeamOption, []storage.SiteRole, error) {
+func PeopleFormOptions(actorUserID int, access PeopleAccess) ([]PeopleTeamOption, []storage.SiteRole, error) {
 	teams, err := storage.ListTeams()
 	if err != nil {
 		return nil, nil, err
@@ -396,6 +410,9 @@ func PeopleFormOptions(access PeopleAccess) ([]PeopleTeamOption, []storage.SiteR
 				continue
 			}
 			if slices.Contains(role.Permissions, storage.SitePermUsersManage) && !access.Admin {
+				continue
+			}
+			if !access.Admin && !actorHoldsSitePerms(actorUserID, role.Permissions) {
 				continue
 			}
 			outRoles = append(outRoles, role)

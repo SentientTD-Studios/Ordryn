@@ -193,6 +193,61 @@ func activeSessionUserID(w http.ResponseWriter, r *http.Request) *int {
 	return &uid
 }
 
+// ActiveSessionUserID is activeSessionUserID for handlers outside the auth
+// chains (OAuth callbacks) that still need a live, unrevoked browser session.
+func ActiveSessionUserID(w http.ResponseWriter, r *http.Request) *int {
+	return activeSessionUserID(w, r)
+}
+
+// StreamStillAuthorized re-checks the credentials of a long-lived request (the
+// live-updates stream), which otherwise authenticates once and runs for hours:
+// the account must still be active, and the API key still valid or this
+// sign-in still neither signed out nor superseded. Any error counts as no, which
+// only ends the stream; the client reconnects and authenticates afresh.
+func StreamStillAuthorized(r *http.Request) bool {
+	uid, ok := GetAPIUserID(r)
+	if !ok || uid <= 0 {
+		return false
+	}
+	state, err := sessionStateLookup(uid)
+	if err != nil || !state.Active {
+		return false
+	}
+	if GetAPIAuthKind(r) == AuthKindAPIKey {
+		token := extractBearerToken(r)
+		if token == "" {
+			return false
+		}
+		p, err := storage.LookupAPIKey(token)
+		return err == nil && p.UserID == uid
+	}
+	sid := validSessionUserID(r)
+	return sid != nil && *sid == uid
+}
+
+// validSessionUserID is activeSessionUserID without touching the response (no
+// cookie clearing, no policy expiry), for checks made outside the auth chain:
+// the user id when the session cookie is current and not signed out, else nil.
+func validSessionUserID(r *http.Request) *int {
+	sess, err := sessionstore.Store.Get(r, "session")
+	if err != nil || sess == nil {
+		return nil
+	}
+	uid, ok := sessionAsInt(sess.Values["user_id"])
+	if !ok || uid <= 0 {
+		return nil
+	}
+	state, err := sessionStateLookup(uid)
+	if err != nil || !state.Active || state.Version != sessionVersionOf(sess) {
+		return nil
+	}
+	revoked, err := isSessionIDRevoked(r.Context(), SessionStringValue(sess, SessionIDKey))
+	if err != nil || revoked {
+		return nil
+	}
+	return &uid
+}
+
 // mfaEnrollmentPaths stay open to people the policy requires to set up MFA, so
 // they can load their profile and enroll.
 var mfaEnrollmentPaths = []string{"/me", "/me/mfa", "/me/mfa/setup", "/me/mfa/enable", "/me/mfa/recovery-codes", "/me/passkeys", "/me/passkeys/register/begin", "/me/passkeys/register/finish"}

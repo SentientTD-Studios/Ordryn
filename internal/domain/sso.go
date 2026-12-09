@@ -83,7 +83,7 @@ func ResolveSSOLogin(s *storage.SSOSettings, c SSOClaims) (*SSOLoginResult, erro
 		}
 	}
 
-	if storage.IsAgentUser(userID) {
+	if storage.IsAgentUser(userID) || storage.IsSystemUser(userID) {
 		return nil, ssoDenied("agent accounts can't sign in")
 	}
 	if storage.IsUserBannedByID(userID) {

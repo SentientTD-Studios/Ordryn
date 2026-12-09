@@ -427,9 +427,18 @@ func AfterJoinReviewed(email, message string, approved bool) {
 	})
 }
 
+// ownerCanSeeProject is a variable so tests can run without a database.
+var ownerCanSeeProject = func(projectID, userID int) bool {
+	_, err := storage.GetAccessibleProjectByID(projectID, userID)
+	return err == nil
+}
+
 func audience(ownerID, projectID int, extraProjectIDs ...int) []int {
 	users := make([]int, 0, 8)
-	if ownerID > 0 {
+	// The task's creator hears about a project task only while they can still
+	// open the project: someone removed from it would otherwise keep getting
+	// live updates for every task they once created there.
+	if ownerID > 0 && (projectID <= 0 || ownerCanSeeProject(projectID, ownerID)) {
 		users = append(users, ownerID)
 	}
 	if projectID > 0 {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -559,13 +560,18 @@ func ApplyGitHubIssueWebhookState(ctx context.Context, owner, repoName string, i
 	if state != "open" && state != "closed" {
 		return nil
 	}
+	// The secret only vouches for link.ProjectID: an issue id linked to a task in
+	// any other project is ignored, so one project's secret can't touch another's tasks.
+	projectID, err := storage.GetTaskProjectID(issue.TaskID)
+	if err != nil || projectID <= 0 || projectID != link.ProjectID {
+		return nil
+	}
+	if !githubIssueURLMatches(htmlURL, owner, repoName) {
+		htmlURL = issue.IssueURL
+	}
 	_, _ = storage.UpsertTaskGitHubIssue(issue.TaskID, issueID, number, htmlURL, state, title)
 
 	completed := state == "closed"
-	projectID, err := storage.GetTaskProjectID(issue.TaskID)
-	if err != nil || projectID <= 0 {
-		return nil
-	}
 	oldCompleted, lookupErr := lookupTaskCompleted(issue.TaskID)
 	if lookupErr != nil {
 		log.Printf("github webhook completed lookup task=%d: %v", issue.TaskID, lookupErr)
@@ -593,6 +599,18 @@ func ApplyGitHubIssueWebhookState(ctx context.Context, owner, repoName string, i
 		live.AfterTaskChange(0, issue.TaskID, live.TypeTaskUpdated)
 	}
 	return nil
+}
+
+// githubIssueURLMatches reports whether raw is an issue page of owner/repo on
+// github.com. The URL is rendered as a link in the task, so a webhook body can't
+// point it anywhere else.
+func githubIssueURLMatches(raw, owner, repo string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") || u.User != nil {
+		return false
+	}
+	prefix := "/" + strings.ToLower(owner) + "/" + strings.ToLower(repo) + "/issues/"
+	return strings.HasPrefix(strings.ToLower(u.Path), prefix) && len(u.Path) > len(prefix)
 }
 
 // kanbanAllowsGitHubStatusSync reports whether a GitHub open/close event should

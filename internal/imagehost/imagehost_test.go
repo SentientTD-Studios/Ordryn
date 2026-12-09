@@ -289,3 +289,41 @@ func TestExtForContentType(t *testing.T) {
 		t.Fatal("svg should have no hosted extension")
 	}
 }
+
+func TestValidateSettableLocalPath(t *testing.T) {
+	for _, ok := range []string{"", "data/uploads", "data/uploads/", "data/uploads/team-a", `data\uploads\team-a`} {
+		if msg := ValidateSettableLocalPath(ok); msg != "" {
+			t.Errorf("ValidateSettableLocalPath(%q) = %q, want ok", ok, msg)
+		}
+	}
+	for _, bad := range []string{
+		".", "config", "data", "data/extensions", "data/uploads/../..", "data/uploadsX",
+		"/etc", "/var/lib/ordryn/uploads", `C:\Windows`, "C:/data/uploads", `\server\share`, "../data/uploads",
+	} {
+		if msg := ValidateSettableLocalPath(bad); msg == "" {
+			t.Errorf("ValidateSettableLocalPath(%q) accepted a path outside data/uploads", bad)
+		}
+	}
+}
+
+func TestValidateS3EndpointAndBucket(t *testing.T) {
+	base := Config{Provider: ProviderS3, S3Endpoint: "https://s3.example.com", S3Region: "auto",
+		S3Bucket: "my-bucket.v2", S3AccessKey: "a", S3SecretKey: "b", S3PublicURL: "https://cdn.example.com"}
+	if c := base; c.Validate() != "" {
+		t.Fatalf("valid config rejected: %q", c.Validate())
+	}
+	for _, ep := range []string{"ftp://s3.example.com", "file:///etc", "https://user:pw@s3.example.com"} {
+		c := base
+		c.S3Endpoint = ep
+		if c.Validate() == "" {
+			t.Errorf("endpoint %q accepted", ep)
+		}
+	}
+	for _, b := range []string{"evil.com/x", "a@b", "a:b", "a b"} {
+		c := base
+		c.S3Bucket = b
+		if c.Validate() == "" {
+			t.Errorf("bucket %q accepted", b)
+		}
+	}
+}

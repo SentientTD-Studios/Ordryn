@@ -119,7 +119,7 @@ func APIV1AuthPasskeyFinish(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Internal server error.")
 		return
 	}
-	if err := establishSessionVia(w, r, profile, utils.AuthMethodPasskey); err != nil {
+	if err := signInSession(w, r, profile, utils.AuthMethodPasskey); err != nil {
 		fmt.Printf("APIV1AuthPasskeyFinish session: %v\n", err)
 		utils.APIJSONError(w, http.StatusInternalServerError, "session_error", "Failed to create session.")
 		return
@@ -156,6 +156,14 @@ func APIV1MePasskeys(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(out)
 	case rest == "register/begin" && r.Method == http.MethodPost:
+		// Checks the account password, so it spends the same per-account budget
+		// as /me/password and the MFA endpoints (utils.AccountSecurityChain).
+		key := "rl:tb:" + utils.KeyByAPIUserScope("account-security")(r)
+		if ok, err := utils.AllowRequest(ctx, key, utils.AccountSecurityBurst,
+			1.0/utils.AccountSecurityRefillSeconds, 3600); err == nil && !ok {
+			utils.APIJSONError(w, http.StatusTooManyRequests, "rate_limit_exceeded", "Too many requests; please try again later.")
+			return
+		}
 		var req struct {
 			Password string `json:"password"`
 		}
@@ -206,6 +214,9 @@ func APIV1MePasskeys(w http.ResponseWriter, r *http.Request) {
 				writeWorkflowDomainError(w, err)
 				return
 			}
+			// A removed passkey may be a lost or stolen device: end the sessions
+			// it (or anything else) started, keeping this one.
+			signOutOtherSessions(w, r, userID, "APIV1MePasskeys delete")
 			w.WriteHeader(http.StatusNoContent)
 		default:
 			utils.APIJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.")

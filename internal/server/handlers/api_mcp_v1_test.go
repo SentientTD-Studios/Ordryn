@@ -318,3 +318,17 @@ func TestArgTaskIDAcceptsWhatUsersPaste(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPBatchIsCapped(t *testing.T) {
+	ping := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	batch := func(n int) string {
+		return "[" + strings.TrimSuffix(strings.Repeat(ping+",", n), ",") + "]"
+	}
+	if w := mcpPost(t, agentPrincipalForTest(), batch(maxMCPBatch)); w.Code != http.StatusOK {
+		t.Fatalf("batch of %d: status %d, body %s", maxMCPBatch, w.Code, w.Body.String())
+	}
+	w := mcpPost(t, agentPrincipalForTest(), batch(maxMCPBatch+1))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "-32600") {
+		t.Fatalf("batch of %d: status %d, body %s", maxMCPBatch+1, w.Code, w.Body.String())
+	}
+}

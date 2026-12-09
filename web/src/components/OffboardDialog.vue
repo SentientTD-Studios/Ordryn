@@ -55,6 +55,9 @@ async function submit() {
     if (res.claims_reassigned) parts.push(`${res.claims_reassigned} task(s) reassigned`)
     if (res.claims_released) parts.push(`${res.claims_released} claim(s) released`)
     if (res.projects_transferred) parts.push(`${res.projects_transferred} project(s) handed over`)
+    if (res.projects_skipped) {
+      parts.push(`${res.projects_skipped} project(s) you can't manage left for an admin`)
+    }
     if (res.keys_revoked) parts.push(`${res.keys_revoked} key(s) revoked`)
     push(parts.join(' · '), 'info')
     emit('done')

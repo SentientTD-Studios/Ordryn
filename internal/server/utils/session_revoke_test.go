@@ -107,3 +107,32 @@ func TestNewSessionIDIsRandom(t *testing.T) {
 		t.Fatalf("session ids should be 32 hex chars and distinct: %q %q", a, b)
 	}
 }
+
+func TestStreamStillAuthorized(t *testing.T) {
+	t.Cleanup(statestore.SetForTest(nil))
+	current := map[interface{}]interface{}{"user_id": 7, SessionVersionKey: 3, SessionIDKey: "abc"}
+
+	tests := []struct {
+		name   string
+		state  storage.SessionState
+		err    error
+		userID int
+		want   bool
+	}{
+		{"still signed in", storage.SessionState{Version: 3, Active: true}, nil, 7, true},
+		{"signed out everywhere since", storage.SessionState{Version: 4, Active: true}, nil, 7, false},
+		{"deactivated since", storage.SessionState{Version: 3, Active: false}, nil, 7, false},
+		{"database error", storage.SessionState{}, errors.New("db down"), 7, false},
+		{"cookie for someone else", storage.SessionState{Version: 3, Active: true}, nil, 8, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stubSessionState(t, tt.state, tt.err)
+			req := requestWithSession(t, current)
+			req = SetAPIAuthKind(SetAPIUserID(req, tt.userID), AuthKindSession)
+			if got := StreamStillAuthorized(req); got != tt.want {
+				t.Fatalf("StreamStillAuthorized = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

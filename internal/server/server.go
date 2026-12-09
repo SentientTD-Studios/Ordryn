@@ -156,17 +156,20 @@ func registerAPIV1Routes() {
 	handleAPI("/auth/username-available", authPublic(handlers.APIV1UsernameAvailable))
 	handleAPI("/auth/forgot-password", utils.RateLimitMiddleware(5, 0.05, 900, utils.KeyByIP)(handlers.APIV1ForgotPassword))
 	handleAPI("/join-requests", utils.NotInCompanyMode(utils.RateLimitMiddleware(5, 0.05, 900, utils.KeyByIP)(handlers.APIV1JoinRequestsCreate)))
-	handleAPI("/auth/reset-password", handlers.APIV1ResetPasswordRouter)
+	handleAPI("/auth/reset-password", utils.RateLimitMiddleware(10, 0.1, 900, utils.KeyByIP)(handlers.APIV1ResetPasswordRouter))
 	handleAPI("/auth/verify-email", authPublic(handlers.APIV1VerifyEmail))
 	handleAPI("/auth/resend-verification", utils.RateLimitMiddleware(5, 0.05, 900, utils.KeyByIP)(handlers.APIV1ResendVerification))
 	handleAPI("/me", utils.AuthMeChain(handlers.APIV1Me))
-	handleAPI("/me/password", utils.AuthSessionChain(handlers.APIV1ChangePassword))
-	handleAPI("/me/sign-out-others", utils.AuthSessionChain(handlers.APIV1SignOutOtherDevices))
+	// Endpoints that check a password or MFA code share a per-account budget;
+	// password, MFA and sign-out changes also need a browser session, not an API
+	// key: a leaked key must not be able to lock its owner out or keep access.
+	handleAPI("/me/password", utils.AccountSecurityChain(utils.RequireBrowserSession(handlers.APIV1ChangePassword)))
+	handleAPI("/me/sign-out-others", utils.AuthSessionChain(utils.RequireBrowserSession(handlers.APIV1SignOutOtherDevices)))
 	handleAPI("/me/mfa", utils.AuthSessionChain(handlers.APIV1MeMFA))
-	handleAPI("/me/mfa/setup", utils.AuthSessionChain(handlers.APIV1MeMFASetup))
-	handleAPI("/me/mfa/enable", utils.AuthSessionChain(handlers.APIV1MeMFAEnable))
-	handleAPI("/me/mfa/disable", utils.AuthSessionChain(handlers.APIV1MeMFADisable))
-	handleAPI("/me/mfa/recovery-codes", utils.AuthSessionChain(handlers.APIV1MeMFARecoveryCodes))
+	handleAPI("/me/mfa/setup", utils.AuthSessionChain(utils.RequireBrowserSession(handlers.APIV1MeMFASetup)))
+	handleAPI("/me/mfa/enable", utils.AccountSecurityChain(utils.RequireBrowserSession(handlers.APIV1MeMFAEnable)))
+	handleAPI("/me/mfa/disable", utils.AccountSecurityChain(utils.RequireBrowserSession(handlers.APIV1MeMFADisable)))
+	handleAPI("/me/mfa/recovery-codes", utils.AccountSecurityChain(utils.RequireBrowserSession(handlers.APIV1MeMFARecoveryCodes)))
 	handleAPI("/me/username", utils.AuthSessionChain(handlers.APIV1ClaimUsername))
 	handleAPI("/me/avatar", utils.AuthSessionChain(handlers.APIV1MeAvatar))
 	handleAPI("/me/passkeys", utils.AuthSessionChain(handlers.APIV1MePasskeys))
@@ -178,10 +181,11 @@ func registerAPIV1Routes() {
 	handleAPI("/me/github/oauth/start", utils.AuthSessionChain(handlers.APIV1MeGitHubOAuthStart))
 	handleAPI("/me/extensions", utils.AuthSessionChain(handlers.APIV1MeExtensions))
 	handleAPI("/me/extensions/", utils.AuthSessionChain(handlers.APIV1MeExtensions))
-	handleAPI("/auth/github/callback", handlers.APIV1GitHubOAuthCallback)
+	handleAPI("/auth/github/callback", utils.RateLimitMiddleware(20, 0.2, 300, utils.KeyByIP)(handlers.APIV1GitHubOAuthCallback))
 	handleAPI("/auth/sso/start", utils.RateLimitMiddleware(20, 0.2, 300, utils.KeyByIP)(handlers.APIV1SSOStart))
 	handleAPI("/auth/sso/callback", utils.RateLimitMiddleware(20, 0.2, 300, utils.KeyByIP)(handlers.APIV1SSOCallback))
-	handleAPI("/webhooks/github", handlers.APIV1GitHubWebhook)
+	// Generous: GitHub sends from a shared pool of addresses, sometimes in bursts.
+	handleAPI("/webhooks/github", utils.RateLimitMiddleware(120, 2.0, 60, utils.KeyByIP)(handlers.APIV1GitHubWebhook))
 	handleAPI("/webhooks/inbound", utils.RateLimitMiddleware(30, 0.5, 60, utils.KeyByIP)(handlers.APIV1InboundWebhook))
 	handleAPI("/ext/callback", utils.RateLimitMiddleware(60, 1.0, 60, utils.KeyByIPAndBearer)(handlers.APIV1ExtCallback))
 	handleAPI("/api-keys", utils.AuthSessionChain(handlers.APIV1APIKeysRouter))
@@ -190,9 +194,9 @@ func registerAPIV1Routes() {
 	devicePublic := handlers.DeviceAuthPublicChain
 	handleAPI("/auth/device/code", devicePublic(handlers.APIDeviceCode))
 	handleAPI("/auth/device/token", devicePublic(handlers.APIDeviceToken))
-	handleAPI("/auth/device/status", utils.RequireAPIEnabled(utils.RequireStateStore(handlers.APIV1DeviceStatus)))
-	handleAPI("/auth/device/approve", utils.AuthSessionChain(handlers.APIV1DeviceApprove))
-	handleAPI("/auth/device/deny", utils.AuthSessionChain(handlers.APIV1DeviceDeny))
+	handleAPI("/auth/device/status", utils.RequireAPIEnabled(utils.RequireStateStore(utils.RateLimitMiddleware(60, 1.0, 60, utils.KeyByIP)(handlers.APIV1DeviceStatus))))
+	handleAPI("/auth/device/approve", utils.AuthSessionChain(utils.RequireBrowserSession(handlers.APIV1DeviceApprove)))
+	handleAPI("/auth/device/deny", utils.AuthSessionChain(utils.RequireBrowserSession(handlers.APIV1DeviceDeny)))
 
 	v1 := utils.APIChain
 	handleAPI("/tasks", v1(handlers.APIV1TasksRouter))
@@ -210,7 +214,7 @@ func registerAPIV1Routes() {
 	handleAPI("/projects/", v1(handlers.APIV1ProjectsRouter))
 	handleAPI("/project-invites", v1(handlers.APIV1ProjectInvitesRouter))
 	handleAPI("/project-invites/", v1(handlers.APIV1ProjectInvitesRouter))
-	handleAPI("/share-links/view/", handlers.APIV1ShareLinkViewPublic)
+	handleAPI("/share-links/view/", utils.RateLimitMiddleware(60, 1.0, 60, utils.KeyByIP)(handlers.APIV1ShareLinkViewPublic))
 	// Password-gated public feedback boards: no session or API key; the handler
 	// applies its own per-IP, per-visitor and per-board limits.
 	handleAPI("/public/feedback/", handlers.APIV1PublicFeedback)
@@ -258,9 +262,11 @@ func registerAPIV1Routes() {
 	handleAPI("/admin/backups/", utils.AdminAPIChain(handlers.APIV1AdminBackups))
 	handleAPI("/admin/audit-stream", utils.AdminAPIChain(handlers.APIV1AdminAuditStream))
 	handleAPI("/admin/audit-stream/test", utils.AdminAPIChain(handlers.APIV1AdminAuditStream))
-	handleAPI("/admin/image-hosting/test", utils.SitePermAPIChain(storage.SitePermSettingsManage, handlers.APIV1AdminImageHostingTest))
-	handleAPI("/admin/chat", utils.SitePermAPIChain(storage.SitePermSettingsManage, handlers.APIV1AdminChatRouter))
-	handleAPI("/admin/chat/", utils.SitePermAPIChain(storage.SitePermSettingsManage, handlers.APIV1AdminChatRouter))
+	handleAPI("/admin/image-hosting/test", utils.AdminAPIChain(handlers.APIV1AdminImageHostingTest))
+	// Admins only: chat server credentials can act as any user (directory,
+	// project links, task creation), which is more than settings:manage grants.
+	handleAPI("/admin/chat", utils.AdminAPIChain(handlers.APIV1AdminChatRouter))
+	handleAPI("/admin/chat/", utils.AdminAPIChain(handlers.APIV1AdminChatRouter))
 	handleAPI("/chat/directory", handlers.ChatDirectoryChain(handlers.APIV2ChatDirectory))
 	handleAPI("/chat/projects", handlers.ChatEventsChain(handlers.APIV2ChatProjects))
 	handleAPI("/chat/links/", handlers.ChatEventsChain(handlers.APIV2ChatLinks))
@@ -275,7 +281,7 @@ func registerAPIV1Routes() {
 	handleAPI("/people/", utils.APIChain(handlers.APIV1PeopleRouter))
 	handleAPI("/admin/users", utils.AdminAPIChain(handlers.APIV1AdminUsersRouter))
 	handleAPI("/admin/organization-memberships", utils.AdminAPIChain(handlers.APIV1AdminOrganizationMemberships))
-	handleAPI("/admin/guest-policy", utils.AuthSessionChain(handlers.APIV1AdminGuestPolicy))
+	handleAPI("/admin/guest-policy", utils.AdminAPIChain(handlers.APIV1AdminGuestPolicy))
 	handleAPI("/admin/users/", utils.AdminAPIChain(handlers.APIV1AdminUsersRouter))
 	handleAPI("/admin/site-roles", utils.SitePermAPIChain(storage.SitePermRolesManage, handlers.APIV1AdminSiteRolesRouter))
 	handleAPI("/admin/site-roles/", utils.SitePermAPIChain(storage.SitePermRolesManage, handlers.APIV1AdminSiteRolesRouter))

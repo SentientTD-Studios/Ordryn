@@ -54,6 +54,7 @@ func APIDeviceCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req deviceCodeRequest
+	limitBody(w, r, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
 		return
@@ -134,6 +135,7 @@ func APIDeviceToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req deviceTokenRequest
+	limitBody(w, r, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
 		return

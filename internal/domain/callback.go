@@ -112,6 +112,11 @@ func ApplyExtensionCallback(ctx context.Context, rawToken string, in ExtensionCa
 		if err != nil {
 			return nil, err
 		}
+		// ApplyTaskFields has no permission check of its own (complete and
+		// comment get theirs from SetTaskCompleted and AddCommentForUser).
+		if err := requireTaskPermOnTask(in.TaskID, actor, storage.PermTasksEdit); err != nil {
+			return nil, err
+		}
 		raw, err := json.Marshal(strings.TrimSpace(in.Value))
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid field value", ErrValidation)
@@ -153,6 +158,11 @@ func callbackTaskSnapshot(taskID int, tok *storage.ExtensionCallbackToken) (*sto
 	if taskID <= 0 {
 		return nil, fmt.Errorf("%w: task_id is required", ErrValidation)
 	}
+	// Site-level destinations (join requests and similar) belong to no project
+	// or person, so their tokens can't reach tasks at all.
+	if tok.ProjectID <= 0 && tok.UserID <= 0 {
+		return nil, fmt.Errorf("%w: this callback token can't act on tasks", ErrForbidden)
+	}
 	snap, err := storage.GetHookTaskSnapshot(taskID)
 	if err != nil || snap == nil {
 		return nil, ErrNotFound
@@ -160,7 +170,21 @@ func callbackTaskSnapshot(taskID int, tok *storage.ExtensionCallbackToken) (*sto
 	if tok.ProjectID > 0 && snap.ProjectID != tok.ProjectID {
 		return nil, ErrNotFound
 	}
-	if tok.ProjectID <= 0 && tok.UserID > 0 {
+	// Personal destinations only ever receive personal-task events
+	// (hooks.deliverPersonal), so their tokens stay on personal tasks.
+	if tok.ProjectID <= 0 && snap.ProjectID > 0 {
+		return nil, ErrNotFound
+	}
+	if tok.UserID > 0 {
+		// Re-checked on every call: removal, deactivation, or turning the
+		// destination off ends the token's reach without rotating it.
+		if storage.IsUserBannedByID(tok.UserID) {
+			return nil, fmt.Errorf("%w: this account is deactivated", ErrForbidden)
+		}
+		mem, err := storage.GetExtensionMemberSettings(tok.ExtensionID, tok.ProjectID, tok.UserID)
+		if err != nil || !mem.Enabled {
+			return nil, fmt.Errorf("%w: this destination is turned off", ErrForbidden)
+		}
 		canRead, _, _, err := storage.CanUserAccessTask(taskID, tok.UserID)
 		if err != nil || !canRead {
 			return nil, ErrNotFound

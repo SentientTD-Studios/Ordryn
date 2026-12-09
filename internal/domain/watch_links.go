@@ -274,6 +274,11 @@ func AddTaskLink(ctx context.Context, userID, taskID, otherID int, kind string) 
 		return nil, err
 	}
 	if linkType == storage.TaskLinkBlocks {
+		// A blocking link changes the other task too (it can stop it being
+		// completed), so read access to it isn't enough.
+		if err := requireTaskPermOnTask(otherID, userID, storage.PermTasksEdit); err != nil {
+			return nil, err
+		}
 		cycle, err := storage.BlockingPathExists(to, from)
 		if err != nil {
 			return nil, err

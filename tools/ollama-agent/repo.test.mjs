@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { RepoSandbox, isSecretPath, runRepoTool } from './repo.mjs'
+import { RepoSandbox, isSecretPath, runRepoTool, searchMatcher } from './repo.mjs'
 
 let base, root, sandbox
 
@@ -64,6 +64,18 @@ describe('search patterns', () => {
     assert.equal(await runRepoTool(sandbox, 'search_code', { query: String.raw`func\s+redir` }), 'src/login.go:3: func Redirect() string {')
     assert.match(await runRepoTool(sandbox, 'search_code', { query: '"/404' }), /src\/login\.go:4:/)
     assert.match(await runRepoTool(sandbox, 'search_code', { query: '(unclosed' }), /no matches/)
+  })
+
+  it('treats backtracking-prone patterns as plain text', () => {
+    // As a regex, (a+)+$ against this line takes exponential time.
+    const evil = 'a'.repeat(40) + '!'
+    for (const pattern of ['(a+)+$', '(a|aa)*$', '(x+){2,}', String.raw`(a)\1`]) {
+      const started = Date.now()
+      assert.equal(searchMatcher(pattern)(evil), false, pattern)
+      assert.ok(Date.now() - started < 1000, `${pattern} took too long`)
+      assert.equal(searchMatcher(pattern)(`x ${pattern} y`), true, `${pattern} should match as text`)
+    }
+    assert.equal(searchMatcher(String.raw`func\s+\w+`)('func Redirect()'), true)
   })
 })
 

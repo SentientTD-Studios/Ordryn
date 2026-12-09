@@ -443,6 +443,29 @@ func taskToAPIJSONList(t tasks.Task) apiTaskJSON {
 	return taskToAPIJSONOpts(t, true)
 }
 
+// maxJSONBodyBytes caps JSON request bodies, matching what decodeJSONBody reads.
+const maxJSONBodyBytes = 1 << 20
+
+// multipartOverheadBytes is room for form fields and boundaries on top of a
+// file size limit.
+const multipartOverheadBytes = 1 << 20
+
+// limitBody caps how much of the request body the handler can read. Past n the
+// read fails, so an oversized upload can't fill memory or the temp folder
+// (ParseMultipartForm alone only limits what it keeps in memory).
+func limitBody(w http.ResponseWriter, r *http.Request, n int64) {
+	r.Body = http.MaxBytesReader(w, r.Body, n)
+}
+
+// removeMultipartFiles deletes the temp files ParseMultipartForm spilled to
+// disk. net/http only cleans up the form on the request it created, and
+// middleware may have handed this handler a copy, so handlers defer this.
+func removeMultipartFiles(r *http.Request) {
+	if r.MultipartForm != nil {
+		_ = r.MultipartForm.RemoveAll()
+	}
+}
+
 func decodeJSONBody(r *http.Request, dest interface{}) error {
 	defer r.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -934,6 +957,10 @@ func apiV1DeleteTask(w http.ResponseWriter, r *http.Request, taskID int) {
 			}
 			if errors.Is(err, domain.ErrValidation) {
 				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+				return
+			}
+			if errors.Is(err, domain.ErrForbidden) {
+				utils.APIJSONError(w, http.StatusForbidden, "forbidden", "You can't delete this task or move its subtasks there.")
 				return
 			}
 			utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to reparent subtasks.")

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -65,8 +66,10 @@ func rateLimitWith(keyFunc func(*http.Request) string, allow func(context.Contex
 
 			allowed, err := allow(r.Context(), key)
 			if err != nil {
-				// On a state store error, fail open but say so in a header
-				w.Header().Set("X-RateLimit-Error", err.Error())
+				// On a state store error, fail open but say so in a header. The
+				// error itself is logged, not sent: it can name internal hosts.
+				log.Printf("rate limit check %q: %v", key, err)
+				w.Header().Set("X-RateLimit-Error", "unavailable")
 				next(w, r)
 				return
 			}
@@ -140,6 +143,21 @@ func KeyByUser(r *http.Request) string {
 		return KeyByIP(r)
 	}
 	return "user:" + strings.ToLower(email)
+}
+
+// KeyByAPIUserScope buckets requests per authenticated account (session or API
+// key) under scope, so an endpoint group gets a budget of its own. Use it inside
+// an auth chain; without an authenticated user it falls back to the IP.
+func KeyByAPIUserScope(scope string) func(*http.Request) string {
+	return func(r *http.Request) string {
+		if uid, ok := GetAPIUserID(r); ok && uid > 0 {
+			return scope + ":user:" + strconv.Itoa(uid)
+		}
+		if ip := KeyByIP(r); ip != "" {
+			return scope + ":ip:" + ip
+		}
+		return ""
+	}
 }
 
 // Failed sign-in limits. Each counts failures over LoginFailureWindowSeconds.

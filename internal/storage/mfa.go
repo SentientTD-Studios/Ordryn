@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -191,16 +192,27 @@ func ReplaceRecoveryCodeHashes(userID int, codeHashes []string) error {
 	return tx.Commit(ctx)
 }
 
-// UpdateMFALastStep records the last accepted TOTP timestep.
+// ErrMFACodeAlreadyUsed is returned when a TOTP step or recovery code was
+// consumed by another request between checking and recording it.
+var ErrMFACodeAlreadyUsed = errors.New("authentication code already used")
+
+// UpdateMFALastStep records the last accepted TOTP timestep. It only moves
+// forward, so two requests racing with the same code can't both succeed.
 func UpdateMFALastStep(userID int, step int64) error {
 	pool, err := OpenDatabase()
 	if err != nil {
 		return err
 	}
 	defer CloseDatabase(pool)
-	_, err = pool.Exec(context.Background(),
-		`UPDATE users SET mfa_last_step = $1 WHERE id = $2`, step, userID)
-	return err
+	tag, err := pool.Exec(context.Background(),
+		`UPDATE users SET mfa_last_step = $1 WHERE id = $2 AND COALESCE(mfa_last_step, 0) < $1`, step, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrMFACodeAlreadyUsed
+	}
+	return nil
 }
 
 // ListUnusedRecoveryHashes returns unused recovery-code hashes for a user.
@@ -238,9 +250,15 @@ func MarkRecoveryCodeUsed(id int) error {
 		return err
 	}
 	defer CloseDatabase(pool)
-	_, err = pool.Exec(context.Background(),
+	tag, err := pool.Exec(context.Background(),
 		`UPDATE user_mfa_recovery_codes SET used_at = NOW() WHERE id = $1 AND used_at IS NULL`, id)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrMFACodeAlreadyUsed
+	}
+	return nil
 }
 
 // CountUnusedRecoveryCodes returns how many unused recovery codes remain.

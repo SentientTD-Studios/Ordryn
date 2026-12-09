@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
+	"GoTodo/internal/domain"
 	"GoTodo/internal/hooks"
 	"GoTodo/internal/live"
 	"GoTodo/internal/server/utils"
@@ -34,6 +36,9 @@ func APIV1DismissAnnouncement(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 }
 
+// maxICSUploadBytes caps an uploaded calendar; it's read into memory whole.
+const maxICSUploadBytes = 5 << 20
+
 type icsEvent struct {
 	UID       string
 	StartDate string
@@ -46,8 +51,10 @@ func apiV1CalendarSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limitBody(w, r, maxICSUploadBytes+multipartOverheadBytes)
+	defer removeMultipartFiles(r)
 	if err := r.ParseMultipartForm(2 << 20); err != nil {
-		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid form.")
+		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid form or file too large.")
 		return
 	}
 	file, _, err := r.FormFile("ics_file")
@@ -57,16 +64,14 @@ func apiV1CalendarSync(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	buf := make([]byte, 0, 64*1024)
-	tmp := make([]byte, 4096)
-	for {
-		n, readErr := file.Read(tmp)
-		if n > 0 {
-			buf = append(buf, tmp[:n]...)
-		}
-		if readErr != nil {
-			break
-		}
+	buf, err := io.ReadAll(io.LimitReader(file, maxICSUploadBytes+1))
+	if err != nil {
+		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Failed to read the ICS file.")
+		return
+	}
+	if len(buf) > maxICSUploadBytes {
+		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "ICS file is too large.")
+		return
 	}
 
 	events := parseICSEvents(string(buf))
@@ -102,9 +107,14 @@ func apiV1CalendarSync(w http.ResponseWriter, r *http.Request) {
 		if oldDue == due {
 			continue
 		}
+		// Creating a task isn't enough to keep editing it: the creator may since
+		// have become a viewer, or the project may be archived.
+		if domain.RequireTaskEditable(userID, taskID) != nil {
+			continue
+		}
 		tag, err := pool.Exec(ctx,
 			`UPDATE tasks SET due_date = $1::date, date_modified = NOW() AT TIME ZONE 'UTC'
-			 WHERE id = $2 AND user_id = $3 AND completed = false AND `+storage.TaskProjectOpenSQL("", "$3"), due, taskID, userID)
+			 WHERE id = $2 AND user_id = $3 AND completed = false AND deleted_at IS NULL AND `+storage.TaskProjectOpenSQL("", "$3"), due, taskID, userID)
 		if err == nil && tag.RowsAffected() > 0 {
 			updated++
 			live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)

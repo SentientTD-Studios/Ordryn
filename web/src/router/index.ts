@@ -293,7 +293,7 @@ const router = createRouter({
       path: '/admin/chat',
       name: 'admin-chat',
       component: () => import('@/views/AdminChatView.vue'),
-      meta: { requiresAuth: true, permission: 'settings:manage' },
+      meta: { requiresAuth: true, permission: 'admin' },
     },
     {
       path: '/admin/site-roles',

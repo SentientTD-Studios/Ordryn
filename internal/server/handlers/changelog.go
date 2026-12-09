@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/mod/semver"
 
+	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
 )
@@ -125,6 +126,7 @@ func ChangelogHandler(w http.ResponseWriter, r *http.Request) {
 		if v[i].Html != "" {
 			v[i].Html = normalizeReleaseHTML(v[i].Html, v[i].Version, v[i].Title, v[i].Date)
 		}
+		v[i].Html = sanitizeChangelogHTML(v[i].Html)
 	}
 	// Filter out releases that are newer than the current site version (baked-in)
 	v = filterEntriesBySiteVersionWithSiteVersion(v, siteVersion)
@@ -260,6 +262,7 @@ func changelogEntriesFromGitHubReleases(releases []githubRelease) []ChangelogEnt
 		notes := parseNotesFromBody(r.Body)
 		html := renderMarkdown(r.Body)
 		html = normalizeReleaseHTML(html, r.TagName, title, date)
+		html = sanitizeChangelogHTML(html)
 		out = append(out, ChangelogEntry{
 			Version:    r.TagName,
 			Date:       date,
@@ -546,4 +549,20 @@ func PreloadChangelog() error {
 	}
 	_, err := fetchFromGitHub(repo)
 	return err
+}
+
+// changelogPolicy is the UGC policy the rest of the app uses for rendered
+// markdown. The SPA inserts this HTML with v-html, and a local changelog.json
+// may carry hand-written html, so it's cleaned whatever its source.
+var changelogPolicy = func() *bluemonday.Policy {
+	p := bluemonday.UGCPolicy()
+	p.AddTargetBlankToFullyQualifiedLinks(true)
+	return p
+}()
+
+func sanitizeChangelogHTML(s string) string {
+	if s == "" {
+		return ""
+	}
+	return changelogPolicy.Sanitize(s)
 }

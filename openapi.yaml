@@ -1215,9 +1215,11 @@ paths:
     post:
       tags: [Profile]
       summary: Change password
+      description: |
+        Browser sessions only; API keys get 403. Shares a per-account attempt budget
+        with the MFA endpoints (429 when spent).
       security:
         - SessionCookie: []
-        - BearerAuth: []
       requestBody:
         required: true
         content:
@@ -1244,10 +1246,9 @@ paths:
       summary: Sign out other devices
       description: >-
         Signs out every session of the account except the one making the request.
-        Called with an API key, it signs out all browser sessions. API keys are not affected.
+        API keys are not affected. Browser sessions only; API keys get 403.
       security:
         - SessionCookie: []
-        - BearerAuth: []
       responses:
         "200":
           description: Other sessions signed out
@@ -1279,9 +1280,9 @@ paths:
     post:
       tags: [Profile]
       summary: Start MFA enrollment
+      description: Browser sessions only; API keys get 403.
       security:
         - SessionCookie: []
-        - BearerAuth: []
       responses:
         "200":
           description: TOTP secret and otpauth URL (secret stashed on the session)
@@ -1298,9 +1299,11 @@ paths:
     post:
       tags: [Profile]
       summary: Confirm TOTP and enable MFA
+      description: |
+        Browser sessions only; API keys get 403. Shares a per-account attempt budget
+        with the other password and MFA endpoints (429 when spent).
       security:
         - SessionCookie: []
-        - BearerAuth: []
       requestBody:
         required: true
         content:
@@ -1325,10 +1328,12 @@ paths:
     post:
       tags: [Profile]
       summary: Disable MFA
-      description: Requires a current TOTP code or an unused recovery code.
+      description: |
+        Requires a current TOTP code or an unused recovery code. Browser sessions only;
+        API keys get 403. Shares a per-account attempt budget with the other password
+        and MFA endpoints (429 when spent).
       security:
         - SessionCookie: []
-        - BearerAuth: []
       requestBody:
         required: true
         content:
@@ -1353,10 +1358,12 @@ paths:
     post:
       tags: [Profile]
       summary: Replace recovery codes
-      description: Requires a current TOTP code or an unused recovery code. New codes are shown once.
+      description: |
+        Requires a current TOTP code or an unused recovery code. New codes are shown once.
+        Browser sessions only; API keys get 403. Shares a per-account attempt budget with
+        the other password and MFA endpoints (429 when spent).
       security:
         - SessionCookie: []
-        - BearerAuth: []
       requestBody:
         required: true
         content:
@@ -8929,7 +8936,7 @@ paths:
         Uploads a tiny probe image using the submitted settings (falling back to
         the saved secret key when omitted), then deletes it. The JSON `message`
         is safe for site admins and does not include provider XML or secrets.
-        End-user uploads never receive this diagnostic.
+        End-user uploads never receive this diagnostic. Site admins only.
       security:
         - SessionCookie: []
         - BearerAuth: []
@@ -9163,7 +9170,8 @@ paths:
       description: |
         Needs admin, or `settings:manage` on a company site. `site_mode` and
         `members_can_create_*`, `members_can_use_local_agents`, and
-        `members_can_add_project_agents` stay with admins (403 otherwise).
+        `members_can_add_project_agents` stay with admins (403 otherwise). So does
+        changing any `image_*` field; resending the saved values is allowed.
       security:
         - SessionCookie: []
         - BearerAuth: []
@@ -9700,6 +9708,9 @@ paths:
                     type: integer
                   projects_transferred:
                     type: integer
+                  projects_skipped:
+                    type: integer
+                    description: Owned projects not handed over because the caller (not an admin) can't manage them.
                   keys_revoked:
                     type: integer
         "400":
@@ -10338,7 +10349,7 @@ paths:
       tags: [Admin]
       summary: Chat sign-in settings and registered chat servers
       description: |
-        Which Ordryn Chat servers may use "Sign in with Ordryn". Needs `settings:manage`.
+        Which Ordryn Chat servers may use "Sign in with Ordryn". Site admins only.
       security:
         - SessionCookie: []
         - BearerAuth: []

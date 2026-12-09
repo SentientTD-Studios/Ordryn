@@ -26,7 +26,15 @@ const (
 	auditStreamMaxWait  = 10 * time.Minute
 )
 
-var auditStreamClient = &http.Client{Timeout: 15 * time.Second}
+// auditStreamClient does not follow redirects: the endpoint was checked to be
+// https when saved, and a redirect could send the batch (and its secret header)
+// to a plain-http or internal address instead.
+var auditStreamClient = &http.Client{
+	Timeout: 15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // AuditStreamInput patches the audit stream settings. Nil fields stay as they are.
 type AuditStreamInput struct {

@@ -229,6 +229,9 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 		if parentProj.Valid {
 			projectArg = int(parentProj.Int64)
 		}
+		if err := precheckCreateWorkflow(userID, projectArg, in); err != nil {
+			return 0, err
+		}
 		var nextPos int
 		if err := pool.QueryRow(ctx,
 			`SELECT COALESCE(MAX(position),0) + 1 FROM tasks WHERE parent_id = $1`,
@@ -279,6 +282,10 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 		projectArg = *in.ProjectID
 	}
 
+	if err := precheckCreateWorkflow(userID, projectArg, in); err != nil {
+		return 0, err
+	}
+
 	var nextPos int
 	if err := pool.QueryRow(ctx,
 		`SELECT COALESCE(MAX(position),0) + 1 FROM tasks
@@ -323,6 +330,39 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 	}
 	live.AfterTaskChangeMeta(userID, newID, live.TypeTaskCreated, viaHookMeta(ctx, nil))
 	return newID, nil
+}
+
+// precheckCreateWorkflow applies the status and sprint permissions UpdateTask
+// enforces to the status_id and sprint_id a new task is created with. It runs
+// before the INSERT, so a refused create leaves no task behind.
+func precheckCreateWorkflow(userID int, projectArg interface{}, in CreateTaskInput) error {
+	projectID, _ := projectArg.(int)
+	if projectID <= 0 {
+		return nil
+	}
+	wantsStatus := in.StatusID != nil && *in.StatusID > 0
+	wantsSprint := in.SprintID != nil && *in.SprintID > 0
+	if !wantsStatus && !wantsSprint {
+		return nil
+	}
+	proj, err := storage.GetAccessibleProjectByID(projectID, userID)
+	if err != nil {
+		return ErrNotFound
+	}
+	if wantsStatus {
+		if err := denyMissingTaskPerm(projectID, proj.Role, storage.PermTasksStatus); err != nil {
+			return err
+		}
+		if err := CanMoveTaskStatus(projectID, userID, proj.Role, 0, *in.StatusID); err != nil {
+			return err
+		}
+	}
+	if wantsSprint {
+		if err := denyMissingTaskPerm(projectID, proj.Role, storage.PermTasksSprint); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func applyCreateWorkflow(taskID int, projectArg interface{}, userID int, in CreateTaskInput) error {
@@ -638,6 +678,23 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 	}
 	if favorite && newParentID.Valid {
 		return nil, fmt.Errorf("%w: subtasks cannot be favorites", ErrValidation)
+	}
+
+	// Status gates must pass before anything is written: the UPDATE below
+	// already saves completed, and there's no transaction to roll it back.
+	if sameNullInt64(originalProjectID, newProjectID) {
+		if err := precheckStatusGates(userID, writeRole, nullInt(newProjectID), statusID, in, completedTouched && oldCompleted != completed, completed); err != nil {
+			return nil, err
+		}
+	} else if newProjectID.Valid {
+		// Moving into another project: its gates apply to the status the task
+		// lands in, judged by the caller's role there. The task enters from no
+		// status of that project, so only entry gates can refuse it.
+		if target, err := storage.GetAccessibleProjectByID(int(newProjectID.Int64), userID); err == nil {
+			if err := precheckStatusGates(userID, target.Role, target.ID, sql.NullInt64{}, in, completedTouched && oldCompleted != completed, completed); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	if dueDate == "" {
@@ -1446,6 +1503,67 @@ func nullInt(v sql.NullInt64) int {
 	return 0
 }
 
+// RequireTaskEditable returns nil when userID may edit taskID's details: they
+// can see it, their project role allows editing, and the project isn't archived.
+// For writers that bypass UpdateTask (calendar import).
+func RequireTaskEditable(userID, taskID int) error {
+	canRead, writeRole, projectID, err := storage.CanUserAccessTask(taskID, userID)
+	if err != nil {
+		return err
+	}
+	if !canRead {
+		return ErrNotFound
+	}
+	if err := denyMissingTaskPerm(projectID, writeRole, storage.PermTasksEdit); err != nil {
+		return err
+	}
+	if projectID > 0 {
+		proj, err := storage.GetAccessibleProjectByID(projectID, userID)
+		if err != nil {
+			return ErrNotFound
+		}
+		if proj.Archived {
+			return fmt.Errorf("%w: the project is archived", ErrConflict)
+		}
+	}
+	return nil
+}
+
+// precheckStatusGates runs the same CanMoveTaskStatus checks UpdateTask applies
+// after its write, for a task staying in projectID, so a refused move fails
+// before the task row changes.
+func precheckStatusGates(userID int, writeRole string, projectID int, statusID sql.NullInt64, in UpdateTaskInput, completedChanged, completed bool) error {
+	if projectID <= 0 {
+		return nil
+	}
+	mode, err := storage.GetProjectWorkflowMode(projectID)
+	if err != nil || mode != storage.WorkflowKanban {
+		return err
+	}
+	from := 0
+	if statusID.Valid {
+		from = int(statusID.Int64)
+	}
+	if in.StatusID != nil {
+		if *in.StatusID == nil || **in.StatusID == 0 {
+			return nil // rejected as invalid later
+		}
+		return CanMoveTaskStatus(projectID, userID, writeRole, from, **in.StatusID)
+	}
+	if !completedChanged {
+		return nil
+	}
+	to := from
+	if completed {
+		if done, err := storage.GetDoneProjectStatus(projectID); err == nil && done != nil {
+			to = done.ID
+		}
+	} else if def, err := storage.GetDefaultProjectStatus(projectID); err == nil && def != nil {
+		to = def.ID
+	}
+	return CanMoveTaskStatus(projectID, userID, writeRole, from, to)
+}
+
 func sameNullInt64(a, b sql.NullInt64) bool {
 	if !a.Valid && !b.Valid {
 		return true
@@ -1497,6 +1615,12 @@ func ReparentChildren(ctx context.Context, userID, fromParent int, toParent *int
 	if err := denyMissingTaskPerm(projectID, writeRole, storage.PermTasksEdit); err != nil {
 		return err
 	}
+	// Reparenting is the first half of deleting fromParent. Check the delete
+	// permission now: otherwise someone who can't delete could still move every
+	// subtask out, and the delete that follows would fail with them already gone.
+	if err := denyMissingTaskPerm(projectID, writeRole, storage.PermTasksDelete); err != nil {
+		return err
+	}
 
 	if toParent != nil && *toParent > 0 {
 		if *toParent == fromParent {
@@ -1505,6 +1629,12 @@ func ReparentChildren(ctx context.Context, userID, fromParent int, toParent *int
 		parentProj, err := requireWritableRootParent(ctx, pool, userID, *toParent)
 		if err != nil {
 			return err
+		}
+		// Moving subtasks to another project (or out to a personal task) is a
+		// project move, which UpdateTask only allows to people who manage the project.
+		srcProj := sql.NullInt64{Int64: int64(projectID), Valid: projectID > 0}
+		if !sameNullInt64(srcProj, parentProj) && !storage.RoleCanManageProject(projectID, writeRole) {
+			return fmt.Errorf("%w: only the project owner can move subtasks to another project", ErrForbidden)
 		}
 		_, err = pool.Exec(ctx,
 			`UPDATE tasks SET parent_id = $1, project_id = $2, is_favorite = false,

@@ -84,6 +84,7 @@ func apiV1ImportPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limitBody(w, r, importMaxFileBytes+multipartOverheadBytes)
 	cols, rows, err := readImportUpload(r)
 	if err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -92,7 +93,8 @@ func apiV1ImportPreview(w http.ResponseWriter, r *http.Request) {
 
 	wouldImport, wouldSkip, err := dryRunImportCounts(userID, cols, rows)
 	if err != nil {
-		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		fmt.Printf("csv import dry run: %v\n", err)
+		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Could not check the import.")
 		return
 	}
 
@@ -147,7 +149,8 @@ func apiV1ImportConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if importErr != nil {
-		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", importErr.Error())
+		fmt.Printf("csv import: %v\n", importErr)
+		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Import failed.")
 		return
 	}
 
@@ -172,6 +175,7 @@ func apiV1ImportCancel(w http.ResponseWriter, r *http.Request) {
 }
 
 func readImportUpload(r *http.Request) (importColumnMap, [][]string, error) {
+	defer removeMultipartFiles(r)
 	if err := r.ParseMultipartForm(importMaxFileBytes); err != nil {
 		return importColumnMap{}, nil, fmt.Errorf("file too large (max 5MB)")
 	}

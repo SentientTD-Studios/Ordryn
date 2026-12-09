@@ -123,7 +123,18 @@ func WriteBackup(ctx context.Context, w io.Writer) error {
 	}
 	if uploadsDir != "" {
 		err := filepath.WalkDir(uploadsDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			if err != nil {
+				return nil
+			}
+			// Uploads are flat image files named by SafeObjectKey; anything else in
+			// the folder (subfolders, config, secrets) is not ours to archive.
+			if d.IsDir() {
+				if path != uploadsDir {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 || !imagehost.SafeObjectKey(d.Name()) {
 				return nil
 			}
 			rel, err := filepath.Rel(uploadsDir, path)
@@ -179,6 +190,12 @@ func localUploadsDir() string {
 	}
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
 		return ""
+	}
+	// The settings page suggests mounting or symlinking the folder for other
+	// storage. WalkDir doesn't descend into a symlinked root, so resolve the
+	// root itself; symlinks inside it are still skipped when archiving.
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
 	}
 	return dir
 }

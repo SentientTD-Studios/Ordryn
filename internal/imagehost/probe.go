@@ -31,7 +31,14 @@ type objectDeleter interface {
 	Delete(ctx context.Context, key string) error
 }
 
-var probePublicClient = &http.Client{Timeout: 12 * time.Second}
+// probePublicClient checks the public URL as configured; it does not follow
+// redirects, so the probe can't be bounced to an internal address.
+var probePublicClient = &http.Client{
+	Timeout: 12 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
 
 // Probe uploads a tiny image with the given config, checks the public URL when
 // possible, then deletes the probe object.
