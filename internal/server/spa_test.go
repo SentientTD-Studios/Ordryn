@@ -71,6 +71,22 @@ func TestLegacyAppRedirect(t *testing.T) {
 	}
 }
 
+func TestLegacyAppRedirectStaysOnSite(t *testing.T) {
+	orig := utils.BasePath
+	t.Cleanup(func() { utils.BasePath = orig })
+	utils.BasePath = "/"
+
+	for _, target := range []string{"/app/%5Cevil.com", "/app/%5C%5Cevil.com", "/app/%2F%2Fevil.com"} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		legacyAppRedirect(rec, req)
+		loc := rec.Header().Get("Location")
+		if strings.Contains(loc, `\`) || strings.HasPrefix(loc, "//") || strings.Contains(loc, "evil.com") {
+			t.Fatalf("%s redirected off-site: Location = %q", target, loc)
+		}
+	}
+}
+
 func TestServeSPAFallbackToIndex(t *testing.T) {
 	dir := t.TempDir()
 	old, err := os.Getwd()

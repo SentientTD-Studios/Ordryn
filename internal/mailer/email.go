@@ -206,13 +206,21 @@ func sendViaSMTP(cfg Config, subject, message, toEmail, from, fromAddr string) e
 	return nil
 }
 
+// smtpDialTimeout bounds connecting; smtpSessionTimeout bounds the whole SMTP
+// conversation, so a stalled server can't hang the sender forever.
+const (
+	smtpDialTimeout    = 10 * time.Second
+	smtpSessionTimeout = 60 * time.Second
+)
+
 func sendSMTPWithTLS(addr, host string, auth smtp.Auth, from string, to []string, msg []byte) error {
 	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
-	conn, err := tls.Dial("tcp", addr, tlsCfg)
+	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: smtpDialTimeout}, "tcp", addr, tlsCfg)
 	if err != nil {
 		return fmt.Errorf("failed to send email: %w", err)
 	}
 	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(smtpSessionTimeout))
 
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
@@ -224,10 +232,11 @@ func sendSMTPWithTLS(addr, host string, auth smtp.Auth, from string, to []string
 }
 
 func sendSMTPWithStartTLS(addr, host string, auth smtp.Auth, from string, to []string, msg []byte) error {
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	conn, err := net.DialTimeout("tcp", addr, smtpDialTimeout)
 	if err != nil {
 		return fmt.Errorf("failed to send email: %w", err)
 	}
+	_ = conn.SetDeadline(time.Now().Add(smtpSessionTimeout))
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		_ = conn.Close()
@@ -235,22 +244,28 @@ func sendSMTPWithStartTLS(addr, host string, auth smtp.Auth, from string, to []s
 	}
 	defer client.Close()
 
+	// TLS was asked for, so a server (or someone in the middle) that doesn't
+	// offer STARTTLS gets no mail: sending anyway would put reset links in clear text.
 	tlsCfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err := client.StartTLS(tlsCfg); err != nil {
-			return fmt.Errorf("failed to send email: %w", err)
-		}
+	if ok, _ := client.Extension("STARTTLS"); !ok {
+		return fmt.Errorf("failed to send email: the SMTP server did not offer STARTTLS")
+	}
+	if err := client.StartTLS(tlsCfg); err != nil {
+		return fmt.Errorf("failed to send email: %w", err)
 	}
 	return smtpClientSend(client, auth, from, to, msg)
 }
 
 func smtpClientSend(client *smtp.Client, auth smtp.Auth, from string, to []string, msg []byte) error {
 	if auth != nil {
-		if ok, _ := client.Extension("AUTH"); ok {
-			if err := client.Auth(auth); err != nil {
-				fmt.Println("Email send error:", err)
-				return fmt.Errorf("failed to send email: %w", err)
-			}
+		// Credentials are configured, so a server without AUTH is refused rather
+		// than sent to unauthenticated (an AUTH line stripped in transit looks the same).
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return fmt.Errorf("failed to send email: the SMTP server did not offer AUTH")
+		}
+		if err := client.Auth(auth); err != nil {
+			fmt.Println("Email send error:", err)
+			return fmt.Errorf("failed to send email: %w", err)
 		}
 	}
 	if err := client.Mail(from); err != nil {

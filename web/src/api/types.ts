@@ -2018,6 +2018,7 @@ export type OffboardResult = {
   claims_reassigned: number
   claims_released: number
   projects_transferred: number
+  projects_skipped?: number
   keys_revoked: number
 }
 

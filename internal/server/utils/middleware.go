@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"os"
+	"strings"
 
 	"GoTodo/internal/storage"
 )
@@ -50,8 +51,13 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-XSS-Protection", "1; mode=block")
+		// Cross-site requests get only the origin, never a path that may hold a
+		// reset or verification token.
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		// Features the app never uses (it does use the clipboard and passkeys).
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 
-		if os.Getenv("ENV") == "production" {
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("ENV")), "production") {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 
@@ -67,6 +73,8 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 			"default-src 'self'; "+
 				"base-uri 'self'; "+
 				"frame-ancestors 'none'; "+
+				// Forms only submit to this site (SSO and GitHub sign-in start from links).
+				"form-action 'self'; "+
 				"script-src 'self' "+cspNonce+"; "+
 				"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "+
 				ImageSrcCSP()+

@@ -12,7 +12,7 @@ import { execFile } from 'node:child_process'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { SKIP_DIRS, isSecretPath } from './repo.mjs'
+import { hasSkippedDir, isSecretPath } from './repo.mjs'
 
 const run = promisify(execFile)
 const MAX_WRITE_BYTES = 256 * 1024
@@ -95,16 +95,20 @@ export class RepoWriter {
     const inside = (p) => p === this.root || p.startsWith(this.root + path.sep)
     if (!inside(target) || target === this.root) throw new Error(`outside the allowed folder: ${cleaned}`)
     const relPath = path.relative(this.root, target)
-    if (relPath.split(path.sep).some((part) => SKIP_DIRS.has(part))) throw new Error(`not writable: ${cleaned}`)
+    if (hasSkippedDir(relPath)) throw new Error(`not writable: ${cleaned}`)
     if (isSecretPath(relPath)) throw new Error(`refused (looks like a secret): ${cleaned}`)
 
     // Follow symlinks on the nearest existing ancestor (and the file itself) so a
-    // link inside the repo can't redirect a write outside it.
+    // link inside the repo can't redirect a write outside it, or into .git or a
+    // secret file under another name.
     let probe = target
     for (;;) {
       try {
         const real = await realpath(probe)
         if (!inside(real)) throw new Error(`outside the allowed folder: ${cleaned}`)
+        const relCanonical = path.relative(this.root, path.join(real, path.relative(probe, target)))
+        if (hasSkippedDir(relCanonical)) throw new Error(`not writable: ${cleaned}`)
+        if (isSecretPath(relCanonical)) throw new Error(`refused (looks like a secret): ${cleaned}`)
         if (probe === target && !(await stat(real)).isFile()) throw new Error(`not a file: ${cleaned}`)
         break
       } catch (err) {

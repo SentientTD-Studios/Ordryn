@@ -68,9 +68,13 @@ describe('RepoWriter', () => {
 
   it('never writes secrets, .git, or outside the folder', async () => {
     let escaped = false
+    let gitLinked = false
     try {
       await symlink(base, path.join(root, 'src', 'link'))
       escaped = true
+      // A link inside the repo that leads into .git under another name.
+      await symlink(path.join(root, '.git'), path.join(root, 'src', 'gitlink'))
+      gitLinked = true
     } catch {
       /* symlinks may need privileges on Windows */
     }
@@ -78,6 +82,11 @@ describe('RepoWriter', () => {
       ['write_file', { path: '.env', content: 'SECRET=2' }],
       ['write_file', { path: 'config/prod.pem', content: 'x' }],
       ['write_file', { path: '.git/hooks/pre-commit', content: 'x' }],
+      // Case variants are the same folder on Windows and macOS.
+      ['write_file', { path: '.GIT/config', content: 'x' }],
+      ['write_file', { path: '.Git/hooks/pre-commit', content: 'x' }],
+      ['write_file', { path: 'Node_Modules/x/index.js', content: 'x' }],
+      ...(gitLinked ? [['write_file', { path: 'src/gitlink/config', content: 'x' }]] : []),
       ['write_file', { path: 'node_modules/x/index.js', content: 'x' }],
       ['write_file', { path: '../outside.txt', content: 'pwned' }],
       ['edit_file', { path: '../outside.txt', old_text: 'outside', new_text: 'pwned' }],

@@ -404,15 +404,24 @@ func storedDefinition(view storage.SavedView) query.Definition {
 			return def
 		}
 	}
-	return query.FromLegacyFilter(view.Filter, legacyTagName)
+	// Resolved as the view's owner: they chose these tags when saving it.
+	return query.FromLegacyFilter(view.Filter, legacyTagNameFor(view.UserID))
 }
 
-func legacyTagName(id int) (string, bool) {
-	t, err := storage.GetTag(id)
-	if err != nil || t == nil {
-		return "", false
+// legacyTagNameFor resolves version 1 tag ids to names, but only for tags
+// userID can see; otherwise any id would turn into another person's private tag
+// name in the returned definition.
+func legacyTagNameFor(userID int) func(id int) (string, bool) {
+	return func(id int) (string, bool) {
+		t, err := storage.GetTag(id)
+		if err != nil || t == nil {
+			return "", false
+		}
+		if ok, err := storage.UserCanAccessTag(userID, *t); err != nil || !ok {
+			return "", false
+		}
+		return t.Name, true
 	}
-	return t.Name, true
 }
 
 // savedViewDefinitionFromRequest validates the definition to store: the one
@@ -423,7 +432,7 @@ func savedViewDefinitionFromRequest(w http.ResponseWriter, userID int, sent *que
 	if sent != nil {
 		def = *sent
 	} else {
-		def = query.FromLegacyFilter(filter, legacyTagName)
+		def = query.FromLegacyFilter(filter, legacyTagNameFor(userID))
 	}
 	norm, _, _, err := queryLoader.Prepare(query.Request{
 		UserID:   userID,

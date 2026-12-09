@@ -11,6 +11,9 @@ import (
 
 const livePingInterval = 25 * time.Second
 
+// streamStillAuthorized is a variable so tests can stream without a database.
+var streamStillAuthorized = utils.StreamStillAuthorized
+
 // APIV1Events streams task/project invalidation events for the current user.
 // GET /api/v2/events (text/event-stream)
 func APIV1Events(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +52,11 @@ func APIV1Events(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, "event: task-update\ndata: %s\n\n", payload)
 			flusher.Flush()
 		case <-ticker.C:
+			// Signing out, a password change or deactivation must also end an
+			// open stream, not just the next request.
+			if !streamStillAuthorized(r) {
+				return
+			}
 			_, _ = fmt.Fprint(w, "event: ping\ndata: {}\n\n")
 			flusher.Flush()
 		case <-r.Context().Done():

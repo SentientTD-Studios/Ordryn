@@ -76,7 +76,9 @@ func legacyAppRedirect(w http.ResponseWriter, r *http.Request) {
 		appPrefix := prefix + "/app"
 		if path == appPrefix || strings.HasPrefix(path, appPrefix+"/") {
 			rest := strings.TrimPrefix(path, appPrefix)
-			if rest == "" {
+			// Browsers read "/\host" and "//host" as another site, so a
+			// rest like that would make this an open redirect.
+			if rest == "" || strings.Contains(rest, `\`) || strings.HasPrefix(rest, "//") {
 				rest = "/"
 			}
 			target := utils.PublicPath(rest)

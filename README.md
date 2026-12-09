@@ -125,6 +125,8 @@ Set `ui` to an HTML file in the folder. Project members see it in an iframe (`sa
 
 Host API 2 adds `surfaces` so a panel can also sit on the kanban board (`at: "kanban.tab"`). Those frames still cannot read the session. The parent SPA forwards `store.get` / `store.put` / `store.list` over `postMessage` to `GET`/`PUT /api/v2/projects/{id}/extensions/{id}/store/{key}` (64 KiB JSON, optimistic `revision`, SSE `extension.store`). Permissions: `store:read`, `store:write` (viewers are read-only). The **Retro** example is a Went well / Improve / Actions board keyed to the sprint switcher.
 
+A panel or surface must be a single-page document: don't navigate the frame or call `location.reload()` inside it. The SPA binds the `postMessage` bridge to the first page the frame loads. On any later load it drops the bridge until the surface changes, because a sandboxed frame can't be told apart from a page it navigated to. Store keys must match `^[a-z][a-z0-9:_-]{0,63}$` without `..`.
+
 ### Callback tokens and inbound actions
 
 `permissions` (`tasks:read`, `tasks:write`, `comments:write`) mints a **project-scoped** callback token (not a user API key). JSON deliveries include it. Relays `POST /api/v2/ext/callback` with `Authorization: Bearer â¦` and `{ "action": "get"|"complete"|"comment"|"set_field", "task_id": 1, â¦ }`. Rotate it from the project Extensions tab (`controls`: `rotate_callback`).
@@ -221,7 +223,8 @@ Rules run as the protected site account **`@automation`** (`users.is_system`; cr
 ## Ordryn Chat sign-in
 
 Ordryn Chat servers can offer **Sign in with Ordryn**, but only ones a site admin has
-registered. Under **Admin → Chat servers** (`settings:manage`):
+registered. Under **Admin → Chat servers** (site admins only, since a chat server's credentials
+can act for any user):
 
 1. Turn on **Allow chat servers to use Sign in with Ordryn**.
 2. Add each chat server's address (for example `https://chat.ordryn.com`), a name, and whether it may

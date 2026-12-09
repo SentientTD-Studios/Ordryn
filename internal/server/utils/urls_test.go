@@ -82,3 +82,39 @@ func TestTrimPublicPrefix(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestRequestSchemeOnlyAcceptsHTTPOrHTTPS(t *testing.T) {
+	cases := map[string]string{
+		"https":                   "https",
+		"HTTPS, http":             "https",
+		"http":                    "http",
+		"https://evil.example/?x": "http",
+		"javascript":              "http",
+		"":                        "http",
+	}
+	for header, want := range cases {
+		req := httptest.NewRequest("GET", "/", nil)
+		if header != "" {
+			req.Header.Set("X-Forwarded-Proto", header)
+		}
+		if got := RequestScheme(req); got != want {
+			t.Fatalf("RequestScheme(%q) = %q, want %q", header, got, want)
+		}
+	}
+}
+
+func TestAbsoluteURLForRequestIgnoresInjectedProto(t *testing.T) {
+	t.Setenv("PUBLIC_URL", "")
+	origBase := BasePath
+	t.Cleanup(func() { BasePath = origBase })
+	BasePath = "/"
+
+	req := httptest.NewRequest("POST", "/api/v2/auth/forgot-password", nil)
+	req.Host = "todo.example.com"
+	req.Header.Set("X-Forwarded-Proto", "https://evil.example/?")
+
+	got := AbsoluteURLForRequest(req, "/reset-password")
+	if want := "http://todo.example.com/reset-password"; got != want {
+		t.Fatalf("AbsoluteURLForRequest() = %q, want %q", got, want)
+	}
+}

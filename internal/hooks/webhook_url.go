@@ -206,6 +206,30 @@ func isBlockedIP(ip net.IP) bool {
 		if ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
 			return true
 		}
+		// Benchmarking (198.18.0.0/15) and reserved (240.0.0.0/4, incl. broadcast).
+		if (ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)) || ip4[0] >= 240 {
+			return true
+		}
+		return false
+	}
+	// IPv6 prefixes that wrap an IPv4 address (NAT64, 6to4, Teredo) could
+	// reach a private IPv4 host through a translator, so they're refused too.
+	for _, n := range blockedIPv6Nets {
+		if n.Contains(ip) {
+			return true
+		}
 	}
 	return false
 }
+
+var blockedIPv6Nets = func() []*net.IPNet {
+	var out []*net.IPNet
+	for _, cidr := range []string{"64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"} {
+		_, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			panic(err)
+		}
+		out = append(out, n)
+	}
+	return out
+}()

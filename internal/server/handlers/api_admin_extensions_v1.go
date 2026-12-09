@@ -110,7 +110,8 @@ func adminExtensionsReload(w http.ResponseWriter, r *http.Request) {
 	userID, _ := apiUserFromRequest(r)
 	entries, err := domain.ReloadExtensions(userID)
 	if err != nil {
-		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to sync custom fields: "+err.Error())
+		fmt.Printf("adminExtensionsReload: %v\n", err)
+		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to sync custom fields.")
 		return
 	}
 	out := make([]adminExtensionJSON, 0, len(entries))
@@ -168,6 +169,7 @@ func adminExtensionPatchHandler(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	var req adminExtensionPatch
+	limitBody(w, r, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON.")
 		return

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -18,6 +20,8 @@ const (
 
 	DefaultLocalPath = "data/uploads"
 )
+
+var s3BucketPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,255}$`)
 
 // Config is the runtime image-hosting configuration (secrets decrypted).
 type Config struct {
@@ -112,7 +116,7 @@ func (c *Config) Validate() string {
 		if c.S3Endpoint == "" {
 			return "image_s3_endpoint is required for S3 (use the S3, R2, or Spaces API endpoint)."
 		}
-		if _, err := url.ParseRequestURI(c.S3Endpoint); err != nil {
+		if u, err := url.ParseRequestURI(c.S3Endpoint); err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 			return "image_s3_endpoint must be an absolute URL (https://…)."
 		}
 		if c.S3Region == "" {
@@ -120,6 +124,11 @@ func (c *Config) Validate() string {
 		}
 		if c.S3Bucket == "" {
 			return "image_s3_bucket is required for S3."
+		}
+		// The bucket becomes part of the request host or path; keep it to the
+		// characters bucket names use so it can't redirect the request elsewhere.
+		if !s3BucketPattern.MatchString(c.S3Bucket) {
+			return "image_s3_bucket may only contain letters, digits, dots, dashes, and underscores."
 		}
 		if c.S3AccessKey == "" {
 			return "image_s3_access_key is required for S3."
@@ -137,6 +146,28 @@ func (c *Config) Validate() string {
 	default:
 		return "image_hosting_provider must be none, s3, or local."
 	}
+}
+
+// ValidateSettableLocalPath returns a user-facing error, or "", for a local
+// upload folder changed through the admin API. The folder is served publicly
+// and archived in backups, so it must stay inside DefaultLocalPath; anywhere
+// else on disk would let a settings manager expose or archive host files.
+// Mount or symlink data/uploads to store images elsewhere.
+func ValidateSettableLocalPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	const msg = "image_local_path must be data/uploads or a folder inside it."
+	if strings.Contains(p, "..") || strings.Contains(p, ":") || strings.HasPrefix(p, "/") ||
+		strings.HasPrefix(p, `\`) || path.IsAbs(p) || filepath.IsAbs(p) || filepath.VolumeName(p) != "" {
+		return msg
+	}
+	clean := path.Clean(strings.ReplaceAll(p, `\`, "/"))
+	if clean != DefaultLocalPath && !strings.HasPrefix(clean, DefaultLocalPath+"/") {
+		return msg
+	}
+	return ""
 }
 
 // PublicOrigin returns the origin (scheme://host) of the public image URL, if any.

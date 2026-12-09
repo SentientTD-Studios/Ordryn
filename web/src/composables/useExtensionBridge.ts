@@ -1,5 +1,6 @@
 import { api } from '@/api/client'
 import { APIError } from '@/api/types'
+import { isValidExtensionStoreKey } from '@/utils/extensionStoreKey'
 
 export type ExtensionBridgeContext = {
   project_id: number
@@ -38,6 +39,9 @@ export function attachExtensionBridge(
 ): { pushContext: () => void; notifyStoreChanged: (key: string) => void; destroy: () => void } {
   const onMessage = (ev: MessageEvent) => {
     if (ev.source !== iframe.contentWindow) return
+    // The frame is sandboxed without allow-same-origin, so its pages always
+    // have the opaque origin "null"; anything else isn't the sandboxed page.
+    if (ev.origin !== 'null') return
     const msg = ev.data as BridgeRequest | null
     if (!msg || typeof msg !== 'object' || msg.v !== 1 || !msg.id || !msg.type) return
     void handle(msg)
@@ -60,6 +64,10 @@ export function attachExtensionBridge(
       const key = String(msg.key || '').trim()
       if (!key) {
         reply({ v: 1, id, type, ok: false, error: 'store key is required' })
+        return
+      }
+      if (!isValidExtensionStoreKey(key)) {
+        reply({ v: 1, id, type, ok: false, error: 'store key is invalid' })
         return
       }
       if (type === 'store.get') {

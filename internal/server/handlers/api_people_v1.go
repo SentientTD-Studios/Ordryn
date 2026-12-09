@@ -148,7 +148,7 @@ func apiV1PeopleList(w http.ResponseWriter, r *http.Request, actorID int) {
 		writePeopleDomainError(w, err)
 		return
 	}
-	teams, siteRoles, err := domain.PeopleFormOptions(access)
+	teams, siteRoles, err := domain.PeopleFormOptions(actorID, access)
 	if err != nil {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to load teams.")
 		return
@@ -400,7 +400,7 @@ func apiV1PersonOffboard(w http.ResponseWriter, r *http.Request, actorID int, ra
 	}
 	logAdminEvent(r, "user_offboarded", "user", int64(targetID), storage.UserAuditLabel(targetID), map[string]interface{}{
 		"successor_id": req.SuccessorID, "claims_reassigned": res.ClaimsReassigned, "claims_released": res.ClaimsReleased,
-		"projects_transferred": res.ProjectsTransferred, "keys_revoked": res.KeysRevoked,
+		"projects_transferred": res.ProjectsTransferred, "projects_skipped": res.ProjectsSkipped, "keys_revoked": res.KeysRevoked,
 	})
 	writeJSON(w, http.StatusOK, res)
 }

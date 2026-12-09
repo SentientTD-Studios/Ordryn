@@ -45,7 +45,8 @@ func requestIsAdmin(r *http.Request) bool {
 		p, err := storage.LookupAPIKey(token)
 		return err == nil && !p.IsAgent && storage.UserHasSitePermission(p.UserID, storage.SitePermAdmin)
 	}
-	if uid := GetSessionUserID(r); uid != nil {
+	// A signed-out or superseded admin session must not get past maintenance.
+	if uid := validSessionUserID(r); uid != nil {
 		return storage.UserHasSitePermission(*uid, storage.SitePermAdmin)
 	}
 	return false

@@ -51,13 +51,25 @@ func serveExtensionFile(w http.ResponseWriter, r *http.Request, dir, rel string,
 		return
 	}
 	ctype := mimeFromExt(filepath.Ext(full))
+	// Extension pages are other people's code served from our origin. The
+	// iframe's sandbox attribute only applies inside the SPA, so the CSP
+	// sandbox directive keeps them on an opaque origin (no session cookie, no
+	// same-origin API calls) even when a page is opened directly in a tab.
+	if !asHTMLPanel && isExtensionDocumentType(ctype) {
+		// Extra HTML pages under ui/ are panels too (multi-page extensions).
+		asHTMLPanel = true
+	}
 	if asHTMLPanel {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; connect-src https:; form-action https:; base-uri 'none'; frame-ancestors 'self'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; connect-src https:; form-action https:; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts allow-forms allow-popups")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if ctype == "" {
 			ctype = "text/html; charset=utf-8"
 		}
+	} else {
+		// Images, styles, fonts, scripts and anything unknown: nothing may run if
+		// the file is opened as a document (SVG can carry script).
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	}
 	if ctype != "" {
 		w.Header().Set("Content-Type", ctype)
@@ -65,6 +77,10 @@ func serveExtensionFile(w http.ResponseWriter, r *http.Request, dir, rel string,
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	http.ServeFile(w, r, full)
+}
+
+func isExtensionDocumentType(ctype string) bool {
+	return strings.HasPrefix(ctype, "text/html")
 }
 
 func mimeFromExt(ext string) string {

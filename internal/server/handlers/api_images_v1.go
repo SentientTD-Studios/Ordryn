@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"GoTodo/internal/imagehost"
@@ -54,6 +55,8 @@ func APIV1Images(w http.ResponseWriter, r *http.Request) {
 
 	max := imagehost.ClampMaxBytes(cfg.MaxBytes)
 	// Cap the multipart parse a bit above the image limit so the boundary still fits.
+	limitBody(w, r, max+multipartOverheadBytes)
+	defer removeMultipartFiles(r)
 	if err := r.ParseMultipartForm(max + 64*1024); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid form or file too large.")
 		return
@@ -161,11 +164,18 @@ func ServeLocalImage(w http.ResponseWriter, r *http.Request) {
 	if dir == "" {
 		dir = imagehost.DefaultLocalPath
 	}
-	store, err := imagehost.NewLocalStore(dir, "")
+	// Serving never creates the folder: NewLocalStore's MkdirAll would let any
+	// anonymous GET create whatever directory the setting names.
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	abs, err := filepath.Abs(dir)
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	store := &imagehost.LocalStore{Dir: abs}
 	data, contentType, err := store.Read(key)
 	if err != nil {
 		if os.IsNotExist(err) {

@@ -89,7 +89,7 @@ func APIV1AuthMFAVerify(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Internal server error.")
 		return
 	}
-	if err := establishSession(w, r, profile); err != nil {
+	if err := signInSession(w, r, profile, ""); err != nil {
 		fmt.Printf("APIV1AuthMFAVerify session: %v\n", err)
 		utils.APIJSONError(w, http.StatusInternalServerError, "session_error", "Failed to create session.")
 		return
@@ -193,6 +193,8 @@ func APIV1MeMFAEnable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = utils.ClearMFASetupSecret(w, r)
+	// Sessions signed in before MFA was on skipped the second factor; end them.
+	signOutOtherSessions(w, r, userID, "APIV1MeMFAEnable")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"recovery_codes": codes,
@@ -219,6 +221,7 @@ func APIV1MeMFADisable(w http.ResponseWriter, r *http.Request) {
 		writeMFADomainError(w, err, http.StatusBadRequest, "invalid_request", "Invalid authentication code.")
 		return
 	}
+	signOutOtherSessions(w, r, userID, "APIV1MeMFADisable")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 }

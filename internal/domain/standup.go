@@ -502,7 +502,8 @@ func CreateStandupBlockerTask(ctx context.Context, userID, projectID, sessionID 
 		Title: t, Description: "Blocker raised in " + s.Title, ProjectID: &pid, SprintID: sprint,
 	})
 	if err != nil && sprint != nil {
-		// A locked sprint refuses new tasks; fall back to the backlog rather than losing the blocker.
+		// A locked sprint, or a role without tasks:sprint, refuses a task in the
+		// sprint; fall back to the backlog rather than losing the blocker.
 		taskID, err = CreateTask(ctx, userID, CreateTaskInput{Title: t, Description: "Blocker raised in " + s.Title, ProjectID: &pid})
 	}
 	if err != nil {

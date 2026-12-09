@@ -91,16 +91,22 @@ func writeAPIUserJSON(w http.ResponseWriter, status int, p *storage.UserProfile)
 	_ = json.NewEncoder(w).Encode(profileToMeJSON(p))
 }
 
-// establishSession signs p in on this browser. Each sign-in gets a fresh session
-// id and records the account's session version, so it can be revoked later.
+// establishSession re-issues the session of a person already signed in on this
+// browser (after a password change, say). It gets a fresh session id and the
+// account's current session version, and keeps the sign-in time and method.
 func establishSession(w http.ResponseWriter, r *http.Request, p *storage.UserProfile) error {
-	return establishSessionVia(w, r, p, "")
+	return writeSession(w, r, p, "", true)
 }
 
-// establishSessionVia is establishSession recording how the person signed in
-// (utils.AuthMethodSSO skips the local MFA requirement). Re-issuing a session for
-// the same account (after a password change, say) keeps its sign-in time and method.
-func establishSessionVia(w http.ResponseWriter, r *http.Request, p *storage.UserProfile, method string) error {
+// signInSession records a new sign-in of p on this browser, by method
+// ("" for a password; utils.AuthMethodSSO and AuthMethodPasskey skip the local
+// MFA requirement). Nothing carries over from a cookie already in the browser:
+// a password sign-in must never inherit an earlier SSO or passkey exemption.
+func signInSession(w http.ResponseWriter, r *http.Request, p *storage.UserProfile, method string) error {
+	return writeSession(w, r, p, method, false)
+}
+
+func writeSession(w http.ResponseWriter, r *http.Request, p *storage.UserProfile, method string, reissue bool) error {
 	session, err := sessionstore.GetSession(r)
 	if err != nil {
 		return err
@@ -111,7 +117,7 @@ func establishSessionVia(w http.ResponseWriter, r *http.Request, p *storage.User
 	}
 	now := time.Now().Unix()
 	signedInAt := now
-	if prev, ok := session.Values["user_id"].(int); ok && prev == p.ID {
+	if prev, ok := session.Values["user_id"].(int); reissue && ok && prev == p.ID {
 		if t, ok := session.Values[utils.SessionSignedInAtKey].(int64); ok && t > 0 {
 			signedInAt = t
 		}
@@ -302,7 +308,7 @@ func APIV1AuthRegister(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Internal server error.")
 		return
 	}
-	if err := establishSession(w, r, profile); err != nil {
+	if err := signInSession(w, r, profile, ""); err != nil {
 		fmt.Printf("APIV1AuthRegister session: %v\n", err)
 		utils.APIJSONError(w, http.StatusInternalServerError, "session_error", "Failed to create session.")
 		return
@@ -507,7 +513,7 @@ func APIV1AuthLogin(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]bool{"mfa_required": true})
 		return
 	}
-	if err := establishSession(w, r, profile); err != nil {
+	if err := signInSession(w, r, profile, ""); err != nil {
 		fmt.Printf("APIV1AuthLogin session: %v\n", err)
 		utils.APIJSONError(w, http.StatusInternalServerError, "session_error", "Failed to create session.")
 		return

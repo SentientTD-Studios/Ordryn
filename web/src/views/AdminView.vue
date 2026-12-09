@@ -807,7 +807,8 @@ onMounted(load)
       </div>
     </div>
 
-    <div class="card mb-4">
+    <!-- Image hosting decides where the server sends requests and writes files, so only admins change it. -->
+    <div v-if="isAdmin" class="card mb-4">
       <div class="card-header"><h2 class="h5 mb-0">Image hosting</h2></div>
       <div class="card-body">
         <p class="text-muted small">
@@ -950,7 +951,10 @@ onMounted(load)
                 class="form-control"
                 placeholder="data/uploads"
               />
-              <div class="form-text">Relative to the process working directory. Default is <code>data/uploads</code>.</div>
+              <div class="form-text">
+                <code>data/uploads</code> (the default) or a folder inside it. To store images elsewhere, mount or
+                symlink <code>data/uploads</code>.
+              </div>
             </div>
           </template>
 

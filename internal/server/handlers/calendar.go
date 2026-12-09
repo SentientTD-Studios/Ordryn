@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"GoTodo/internal/config"
 	"GoTodo/internal/server/utils"
 	"GoTodo/internal/storage"
 	"context"
@@ -175,16 +174,7 @@ func calendarFeedURLForRequest(r *http.Request, token string) string {
 }
 
 func requestScheme(r *http.Request) string {
-	if config.Cfg.UseHTTPS {
-		return "https"
-	}
-	if r.TLS != nil {
-		return "https"
-	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		return proto
-	}
-	return "http"
+	return utils.RequestScheme(r)
 }
 
 func icsEscape(s string) string {

@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"GoTodo/internal/domain"
 	githubclient "GoTodo/internal/githubclient"
 	"GoTodo/internal/server/utils"
+	"GoTodo/internal/sessionstore"
 	"GoTodo/internal/statestore"
 	"GoTodo/internal/storage"
 )
@@ -26,6 +28,7 @@ import (
 const (
 	githubOAuthStateTTL    = 10 * time.Minute
 	githubOAuthStatePref   = "github:oauth:state:"
+	githubOAuthStateCookie = "ordryn_github_oauth_state"
 	githubWebhookSecretHdr = "X-Ordryn-Webhook-Secret"
 	githubHubSignatureHdr  = "X-Hub-Signature-256"
 )
@@ -175,6 +178,12 @@ func APIV1MeGitHubOAuthStart(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusUnauthorized, "unauthorized", "Not authenticated.")
 		return
 	}
+	// The callback needs this browser's session and state cookie, so the flow
+	// can't be started with an API key.
+	if utils.GetAPIAuthKind(r) != utils.AuthKindSession {
+		utils.APIJSONError(w, http.StatusForbidden, "forbidden", "Connect GitHub from a signed-in browser session.")
+		return
+	}
 	if !domain.GitHubOAuthConfigured() {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "GitHub OAuth is not configured.")
 		return
@@ -203,6 +212,13 @@ func APIV1MeGitHubOAuthStart(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to store OAuth state.")
 		return
 	}
+	// Ties the callback to this browser: without it, someone could start the
+	// flow on their own account and get a victim to finish it, attaching the
+	// victim's GitHub token to the attacker's account.
+	http.SetCookie(w, &http.Cookie{
+		Name: githubOAuthStateCookie, Value: state, Path: "/", MaxAge: int(githubOAuthStateTTL.Seconds()),
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: sessionstore.SecureCookies() || r.TLS != nil,
+	})
 
 	authorizeURL := githubclient.AuthorizeURL(settings.GitHubOAuthClientID, redirectURI, state, domain.GitHubOAuthScope)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -236,6 +252,15 @@ func APIV1GitHubOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		redirectFail("denied")
 		return
 	}
+	cookie, cerr := r.Cookie(githubOAuthStateCookie)
+	http.SetCookie(w, &http.Cookie{
+		Name: githubOAuthStateCookie, Value: "", Path: "/", MaxAge: -1,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: sessionstore.SecureCookies() || r.TLS != nil,
+	})
+	if cerr != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
+		redirectFail("state")
+		return
+	}
 
 	ctx := r.Context()
 	// Read and delete in one step so a state value works only once.
@@ -246,6 +271,11 @@ func APIV1GitHubOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	userID, err := strconv.Atoi(string(userIDRaw))
 	if err != nil || userID <= 0 {
+		redirectFail("state")
+		return
+	}
+	// The browser finishing the flow must still be signed in as the account that started it.
+	if sid := utils.ActiveSessionUserID(w, r); sid == nil || *sid != userID {
 		redirectFail("state")
 		return
 	}
@@ -440,7 +470,7 @@ func APIV1GitHubWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !verifyGitHubWebhookHMAC(link.WebhookSecret, body, hubSig) {
-			utils.APIJSONError(w, http.StatusForbidden, "forbidden", "Invalid signature.")
+			utils.APIJSONError(w, http.StatusForbidden, "forbidden", "Forbidden.")
 			return
 		}
 		deliverySecret = link.WebhookSecret
@@ -462,6 +492,12 @@ func APIV1GitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		deliverySecret,
 	)
 	if err != nil {
+		// An unlinked repository and a wrong secret get the same answer, so the
+		// endpoint doesn't reveal which repositories are linked.
+		if errors.Is(err, domain.ErrNotFound) || errors.Is(err, domain.ErrForbidden) {
+			utils.APIJSONError(w, http.StatusForbidden, "forbidden", "Forbidden.")
+			return
+		}
 		writeGitHubDomainError(w, err)
 		return
 	}

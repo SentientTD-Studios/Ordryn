@@ -27,6 +27,7 @@ func APIV1AdminImageHostingTest(w http.ResponseWriter, r *http.Request) {
 	}
 	var req adminSettingsPatch
 	if r.Body != nil {
+		limitBody(w, r, maxJSONBodyBytes)
 		defer r.Body.Close()
 		dec := json.NewDecoder(r.Body)
 		if err := dec.Decode(&req); err != nil && err != io.EOF {
@@ -94,7 +95,14 @@ func imageHostingConfigForTest(saved *storage.SiteSettings, req *adminSettingsPa
 			cfg.S3ForcePathStyle = *req.ImageS3ForcePathStyle
 		}
 		if req.ImageLocalPath != nil {
-			cfg.LocalPath = strings.TrimSpace(*req.ImageLocalPath)
+			p := strings.TrimSpace(*req.ImageLocalPath)
+			// The probe writes a file there, so an unsaved path gets the same check as saving.
+			if saved == nil || p != saved.Image.LocalPath {
+				if msg := imagehost.ValidateSettableLocalPath(p); msg != "" {
+					return cfg, msg
+				}
+			}
+			cfg.LocalPath = p
 		}
 	}
 	if !hasNewSecret && saved != nil && strings.TrimSpace(saved.ImageS3SecretKeyEnc) != "" {

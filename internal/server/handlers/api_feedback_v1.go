@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"GoTodo/internal/config"
 	"GoTodo/internal/domain"
 	"GoTodo/internal/server/utils"
+	"GoTodo/internal/sessionstore"
 	"GoTodo/internal/storage"
 )
 
@@ -291,7 +291,7 @@ func setFeedbackCookie(w http.ResponseWriter, boardID int, value string, maxAge 
 		Path:     feedbackCookiePath(),
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   config.Cfg.UseHTTPS,
+		Secure:   sessionstore.SecureCookies(),
 		// Strict: the cookie is only ever needed by same-site fetches from the
 		// SPA, so it is never sent on cross-site requests (CSRF).
 		SameSite: http.SameSiteStrictMode,

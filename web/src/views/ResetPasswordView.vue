@@ -30,6 +30,8 @@ onMounted(async () => {
   }
   token.value = t
   id.value = i
+  // Keep the token in memory only, out of the address bar and browser history.
+  void router.replace({ query: {} })
   try {
     const result = await api.validateResetToken(t, i)
     valid.value = result.valid

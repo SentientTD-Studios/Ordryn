@@ -184,7 +184,7 @@ func APIV1SSOCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cookie, cerr := r.Cookie(ssoStateCookie)
-	http.SetCookie(w, &http.Cookie{Name: ssoStateCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: ssoStateCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: sessionstore.SecureCookies() || r.TLS != nil})
 	if cerr != nil || subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(state)) != 1 {
 		fail("This sign-in was started in a different browser. Try again.")
 		return
@@ -261,7 +261,7 @@ func APIV1SSOCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The provider handled the second factor, so local TOTP isn't asked for.
-	if err := establishSessionVia(w, r, profile, utils.AuthMethodSSO); err != nil {
+	if err := signInSession(w, r, profile, utils.AuthMethodSSO); err != nil {
 		fail("Couldn't create your session.")
 		return
 	}

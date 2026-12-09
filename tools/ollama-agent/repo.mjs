@@ -14,8 +14,42 @@ const MAX_LIST = 400
 const MAX_SEARCH_FILE_BYTES = 512 * 1024
 const MAX_SEARCH_HITS = 60
 
+/**
+ * True when any segment of a relative path is a skipped folder. Case-insensitive:
+ * on Windows and macOS `.GIT/config` is the same file as `.git/config`.
+ */
+export function hasSkippedDir(rel) {
+  return String(rel)
+    .split(/[\\/]+/)
+    .some((part) => SKIP_DIRS.has(part.toLowerCase()))
+}
+
 export function isSecretPath(p) {
   return SECRET_FILE.test(p.replace(/\\/g, '/'))
+}
+
+// V8's regex engine backtracks, and the pattern comes from the model (so from
+// whatever text it read). These shapes are the ones that backtrack
+// exponentially: a repeated group such as (a+)+ or (a|ab)*, and backreferences.
+const BACKTRACKING_PATTERN = /\)(?:[*+]|\{\d+,)|\\[1-9]|\\k</
+const MAX_REGEX_PATTERN = 200
+// A regex only ever runs on this much of a line, bounding the rest.
+const MAX_REGEX_LINE = 2000
+
+/**
+ * Returns a case-insensitive line matcher: a regular expression when the pattern
+ * is valid and safe to run, otherwise a plain-text match on the whole query.
+ */
+export function searchMatcher(raw) {
+  const needle = raw.toLowerCase()
+  const plain = (line) => line.toLowerCase().includes(needle)
+  if (raw.length > MAX_REGEX_PATTERN || BACKTRACKING_PATTERN.test(raw)) return plain
+  try {
+    const re = new RegExp(raw, 'i')
+    return (line) => re.test(line.length > MAX_REGEX_LINE ? line.slice(0, MAX_REGEX_LINE) : line)
+  } catch {
+    return plain
+  }
 }
 
 export class RepoSandbox {
@@ -45,7 +79,7 @@ export class RepoSandbox {
     const inside = real === this.root || real.startsWith(this.root + path.sep)
     if (!inside) throw new Error(`outside the allowed folder: ${cleaned}`)
     const relReal = path.relative(this.root, real)
-    if (relReal.split(path.sep).some((part) => SKIP_DIRS.has(part))) throw new Error(`not readable: ${cleaned}`)
+    if (hasSkippedDir(relReal)) throw new Error(`not readable: ${cleaned}`)
     if (isSecretPath(relReal)) throw new Error(`refused (looks like a secret): ${cleaned}`)
     return real
   }
@@ -72,7 +106,7 @@ export class RepoSandbox {
         if (e.isSymbolicLink()) continue
         const abs = path.join(d, e.name)
         if (e.isDirectory()) {
-          if (!SKIP_DIRS.has(e.name)) await walk(abs)
+          if (!SKIP_DIRS.has(e.name.toLowerCase())) await walk(abs)
         } else if (e.isFile() && !isSecretPath(this.relative(abs))) {
           out.push(this.relative(abs))
         }
@@ -108,14 +142,7 @@ export class RepoSandbox {
   async search(query, dir = '.') {
     const raw = String(query || '')
     if (raw.length < 2) throw new Error('search text must be at least 2 characters')
-    let matcher
-    try {
-      const re = new RegExp(raw, 'i')
-      matcher = (line) => re.test(line)
-    } catch {
-      const needle = raw.toLowerCase()
-      matcher = (line) => line.toLowerCase().includes(needle)
-    }
+    const matcher = searchMatcher(raw)
     const files = (await this.listFiles(dir)).filter((f) => !f.startsWith('…'))
     const hits = []
     for (const f of files) {
