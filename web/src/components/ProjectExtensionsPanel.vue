@@ -611,8 +611,14 @@ watch(inboundAllowed, () => {
 
     <div v-if="isOwner && !extensions.length" class="alert alert-secondary mb-0">
       No extensions are available for this project. A site admin must enable them in Admin →
-      Extensions after copying a folder from <code>examples/extensions/</code> into
-      <code>data/extensions/</code>.
+      Extensions after copying a folder from
+      <a
+        href="https://github.com/SentientTD-Studios/Ordryn-Extensions"
+        target="_blank"
+        rel="noopener noreferrer"
+        >Ordryn-Extensions</a
+      >
+      into <code>data/extensions/</code>.
     </div>
 
     <template v-if="isOwner">

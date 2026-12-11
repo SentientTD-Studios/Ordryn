@@ -227,8 +227,14 @@ onMounted(load)
 
     <p v-if="loading" class="text-muted">Loading…</p>
     <div v-else-if="emptyHint" class="alert alert-secondary">
-      No extensions loaded. Copy an extension folder from <code>examples/extensions/</code> into
-      <code>data/extensions/</code> and click <strong>Reload Extensions</strong> above.
+      No extensions loaded. Copy an extension folder from
+      <a
+        href="https://github.com/SentientTD-Studios/Ordryn-Extensions"
+        target="_blank"
+        rel="noopener noreferrer"
+        >Ordryn-Extensions</a
+      >
+      into <code>data/extensions/</code> and click <strong>Reload Extensions</strong> above.
     </div>
 
     <div v-for="ext in extensions" :key="ext.id" class="card mb-3">
