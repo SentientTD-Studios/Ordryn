@@ -80,3 +80,11 @@ describe('auditDetails', () => {
     ])
   })
 })
+
+describe('auditDetails via', () => {
+  it('names a local AI agent plainly', () => {
+    assert.deepEqual(auditDetails({ source: 'task', event_type: 'claimed', metadata: { via: 'local_agent' } }), [
+      { key: 'via', value: 'AI agent' },
+    ])
+  })
+})

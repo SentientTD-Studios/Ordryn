@@ -167,6 +167,8 @@ type CreateAccountInput struct {
 	TeamID int
 	// SiteRoleID zero means the default User role.
 	SiteRoleID int
+	// Guest creates a guest account (company mode, site admins, guests enabled).
+	Guest bool
 }
 
 // CreatedAccount is the new account and the token for its set-password link.
@@ -192,6 +194,9 @@ func CreateAccountForUser(ctx context.Context, actorUserID int, in CreateAccount
 	if email == "" || !strings.Contains(email, "@") {
 		return nil, fmt.Errorf("%w: a valid email address is required", ErrValidation)
 	}
+	if err := CheckNewAccountEmail(email); err != nil {
+		return nil, err
+	}
 	if exists, err := storage.UserExistsByEmail(email); err != nil {
 		return nil, err
 	} else if exists {
@@ -216,6 +221,14 @@ func CreateAccountForUser(ctx context.Context, actorUserID int, in CreateAccount
 		return nil, fmt.Errorf("%w: that username is already taken", ErrConflict)
 	}
 
+	if in.Guest {
+		if err := requireCompanyAdmin(actorUserID); err != nil {
+			return nil, err
+		}
+		if !storage.GetGuestPolicy().Enabled {
+			return nil, fmt.Errorf("%w: turn on guest accounts in the guest policy first", ErrValidation)
+		}
+	}
 	if in.TeamID > 0 {
 		if !storage.IsCompanyMode() {
 			return nil, fmt.Errorf("%w: teams are only used in company mode", ErrValidation)
@@ -252,7 +265,19 @@ func CreateAccountForUser(ctx context.Context, actorUserID int, in CreateAccount
 		if slices.Contains(role.Permissions, storage.SitePermUsersManage) && !access.Admin {
 			return nil, fmt.Errorf("%w: only an admin can create people managers", ErrForbidden)
 		}
+		if !access.Admin && !actorHoldsSitePerms(actorUserID, role.Permissions) {
+			return nil, fmt.Errorf("%w: you can only give a role whose permissions your own role has", ErrForbidden)
+		}
 		roleID = role.ID
+	}
+	if in.Guest {
+		role, err := storage.GetSiteRole(roleID)
+		if err != nil {
+			return nil, err
+		}
+		if err := guestRoleProblem(role); err != nil {
+			return nil, err
+		}
 	}
 
 	// Nobody knows this password; the person sets their own from the link.
@@ -275,6 +300,11 @@ func CreateAccountForUser(ctx context.Context, actorUserID int, in CreateAccount
 	if first != "" || last != "" {
 		if err := storage.SetUserNames(userID, first, last); err != nil {
 			return &CreatedAccount{UserID: userID}, fmt.Errorf("account created, but saving its name failed: %w", err)
+		}
+	}
+	if in.Guest {
+		if err := storage.SetUserGuest(userID, true); err != nil {
+			return &CreatedAccount{UserID: userID}, fmt.Errorf("account created, but making it a guest failed: %w", err)
 		}
 	}
 	if in.TeamID > 0 {
@@ -338,13 +368,24 @@ func CanManageAccount(actorUserID int, access PeopleAccess, targetUserID int) bo
 	return canManageAccount(actorUserID, access, targetUserID) == nil
 }
 
+// actorHoldsSitePerms reports whether the actor's own role has every one of
+// perms, so a people manager can't hand out more than they hold.
+func actorHoldsSitePerms(actorUserID int, perms []string) bool {
+	for _, p := range perms {
+		if !storage.UserHasSitePermission(actorUserID, p) {
+			return false
+		}
+	}
+	return true
+}
+
 // PeopleTeamOption is a team the actor can add a new account to.
 type PeopleTeamOption struct {
 	storage.TeamRef
 }
 
 // PeopleFormOptions returns the teams and site roles the actor may use for a new account.
-func PeopleFormOptions(access PeopleAccess) ([]PeopleTeamOption, []storage.SiteRole, error) {
+func PeopleFormOptions(actorUserID int, access PeopleAccess) ([]PeopleTeamOption, []storage.SiteRole, error) {
 	teams, err := storage.ListTeams()
 	if err != nil {
 		return nil, nil, err
@@ -369,6 +410,9 @@ func PeopleFormOptions(access PeopleAccess) ([]PeopleTeamOption, []storage.SiteR
 				continue
 			}
 			if slices.Contains(role.Permissions, storage.SitePermUsersManage) && !access.Admin {
+				continue
+			}
+			if !access.Admin && !actorHoldsSitePerms(actorUserID, role.Permissions) {
 				continue
 			}
 			outRoles = append(outRoles, role)

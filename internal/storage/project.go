@@ -32,6 +32,8 @@ type Project struct {
 	OrganizationID           *int
 	OrgManaged               bool
 	Slug                     string
+	// LocalAgentsEnabled is the project's switch for members' local AI agents.
+	LocalAgentsEnabled bool
 }
 
 // ProjectPatch is a partial update for a project owned by the user.
@@ -54,7 +56,7 @@ const projectSelectCols = `id, user_id, name, COALESCE(description, ''), COALESC
 		        COALESCE(position, 0), COALESCE(archived, false), COALESCE(backlog_name, 'Backlog'),
 		        COALESCE(backlog_description, ''), COALESCE(auto_create_next_sprint, false),
 		        auto_sprint_length_days, auto_sprint_lock_days_before, created_at, updated_at,
-		        organization_id, COALESCE(org_managed, false), COALESCE(slug, '')`
+		        organization_id, COALESCE(org_managed, false), COALESCE(slug, ''), local_agents_enabled`
 
 func nullIntPtr(n sql.NullInt32) *int {
 	if !n.Valid {
@@ -70,7 +72,7 @@ func scanProject(row interface{ Scan(dest ...any) error }, p *Project) error {
 	if err := row.Scan(
 		&p.ID, &p.UserID, &p.Name, &p.Description, &p.WorkflowMode, &p.Position, &p.Archived,
 		&p.BacklogName, &p.BacklogDescription, &p.AutoCreateNextSprint, &length, &lock,
-		&p.CreatedAt, &p.UpdatedAt, &orgID, &p.OrgManaged, &p.Slug,
+		&p.CreatedAt, &p.UpdatedAt, &orgID, &p.OrgManaged, &p.Slug, &p.LocalAgentsEnabled,
 	); err != nil {
 		return err
 	}
@@ -278,7 +280,7 @@ func DeleteProject(id int, userID int) error {
 	// RESTRICT so a status can't vanish under live tasks. Detach them from the
 	// board first, the same as moving a task out of a kanban project.
 	_, err = tx.Exec(ctx, `
-		UPDATE tasks SET status_id = NULL, estimate_points = NULL, sprint_id = NULL,
+		UPDATE tasks SET status_id = NULL, estimate_points = NULL, estimate_hours = NULL, refinement_state = NULL, sprint_id = NULL,
 			date_modified = NOW() AT TIME ZONE 'UTC'
 		WHERE project_id = $1
 		  AND EXISTS (SELECT 1 FROM projects WHERE id = $1 AND user_id = $2)`, id, userID)

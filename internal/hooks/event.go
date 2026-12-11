@@ -6,8 +6,42 @@ import (
 	"strings"
 	"time"
 
+	"GoTodo/internal/mdimage"
 	"GoTodo/internal/storage"
 )
+
+// maxCommentImages caps how many comment images a destination is sent
+// (Discord shows at most four in one gallery).
+const maxCommentImages = 4
+
+// commentTextAndImages splits a comment's markdown into display text (images
+// removed, truncated) and absolute image URLs, so chat destinations get real
+// images instead of raw `![alt](url)` syntax.
+func commentTextAndImages(raw string) (string, []string) {
+	text, urls := mdimage.Split(strings.TrimSpace(raw))
+	base := publicBaseURL()
+	images := make([]string, 0, len(urls))
+	for _, u := range urls {
+		if abs := mdimage.Absolute(u, base); abs != "" && len(images) < maxCommentImages {
+			images = append(images, abs)
+		}
+	}
+	if text == "" && len(urls) > 0 {
+		text = mdimage.Placeholder(len(urls))
+	}
+	return truncateRunes(text, 400), images
+}
+
+// imageURLs returns the comment image URLs carried in vars["images"].
+func imageURLs(vars map[string]string) []string {
+	var out []string
+	for _, u := range strings.Split(vars["images"], "\n") {
+		if u = strings.TrimSpace(u); u != "" {
+			out = append(out, u)
+		}
+	}
+	return out
+}
 
 const (
 	EventTaskCreated              = "task.created"
@@ -81,6 +115,9 @@ type Event struct {
 	EventID          string
 	OccurredAt       time.Time
 	Immediate        bool // skip coalesce/quiet hours (test sends)
+
+	// ActorVia is "local_agent" when the actor's local AI agent did it as them.
+	ActorVia string
 }
 
 // FieldChange is an old/new pair included in structured JSON payloads.
@@ -154,7 +191,7 @@ func eventVars(ev Event, snap *storage.HookTaskSnapshot, actor string) map[strin
 	if count <= 0 && ev.Type == EventTaskReordered {
 		count = 1
 	}
-	comment := truncateRunes(strings.TrimSpace(ev.Comment), 400)
+	comment, images := commentTextAndImages(ev.Comment)
 	desc := truncateRunes(strings.TrimSpace(snap.Description), 2000)
 	parentID := snap.ParentID
 	vars := map[string]string{
@@ -166,13 +203,15 @@ func eventVars(ev Event, snap *storage.HookTaskSnapshot, actor string) map[strin
 		"project_id":   strconv.Itoa(snap.ProjectID),
 		"actor":        actor,
 		"actor_id":     strconv.Itoa(ev.ActorID),
+		"actor_via":    ev.ActorVia,
 		"url":          publicTaskURL(id),
 		"id":           strconv.Itoa(id),
 		"priority":     priorityLabel(snap.Priority),
 		"description":  desc,
 		"parent_id":    strconv.Itoa(parentID),
-		"estimate":     strconv.Itoa(snap.EstimatePoints),
+		"estimate":     strconv.FormatFloat(snap.EstimateHours, 'f', -1, 64),
 		"comment":      comment,
+		"images":       strings.Join(images, "\n"),
 		"claimed_by":   snap.ClaimedByName,
 		"due_date":     snap.DueDate,
 		"sprint":       snap.SprintName,

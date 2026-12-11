@@ -24,14 +24,14 @@ var testRoleDefs = map[string]struct {
 		storage.PermTasksCreate, storage.PermTasksEdit, storage.PermTasksDelete, storage.PermTasksArchive,
 		storage.PermTasksRestore, storage.PermTasksComplete, storage.PermTasksClaim, storage.PermTasksReorder,
 		storage.PermTasksStatus, storage.PermTasksSprint, storage.PermProjectTags, storage.PermTimeWrite,
-		storage.PermExtensionsWrite,
+		storage.PermExtensionsWrite, storage.PermLocalAgentsUse,
 	}},
 	testRoleViewer: {"Viewer", []string{}},
 	testRoleDeveloper: {"Developer", []string{
 		storage.PermTasksCreate, storage.PermTasksEdit, storage.PermTasksDelete, storage.PermTasksArchive,
 		storage.PermTasksRestore, storage.PermTasksComplete, storage.PermTasksClaim, storage.PermTasksReorder,
 		storage.PermTasksStatus, storage.PermTasksSprint, storage.PermProjectTags, storage.PermTimeWrite,
-		storage.PermExtensionsWrite,
+		storage.PermExtensionsWrite, storage.PermLocalAgentsUse,
 	}},
 	testRoleQA: {"QA", []string{
 		storage.PermTasksComplete, storage.PermTasksClaim, storage.PermTasksReorder, storage.PermTasksStatus,

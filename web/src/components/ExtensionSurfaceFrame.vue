@@ -36,18 +36,28 @@ function bind() {
   })
 }
 
+// Loads of the frame since we last set its src. Only the first is the
+// extension's own page: a later load means the page navigated itself (a link,
+// a form posted to an https: URL), and that document gets no bridge, so an
+// outside page can't read the context or the extension's store.
+let loadsSinceSrc = 0
+
 function onLoad() {
+  loadsSinceSrc++
+  if (loadsSinceSrc > 1) {
+    bridge?.destroy()
+    bridge = null
+    return
+  }
   bind()
   bridge?.pushContext()
 }
 
-watch(
-  () => [props.projectId, props.extensionId, props.surfaceId] as const,
-  () => {
-    bridge?.destroy()
-    bridge = null
-  },
-)
+watch(src, () => {
+  bridge?.destroy()
+  bridge = null
+  loadsSinceSrc = 0
+})
 
 watch(
   () => props.context,

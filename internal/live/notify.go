@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -10,7 +11,6 @@ import (
 	"GoTodo/internal/storage"
 
 	"github.com/google/uuid"
-	"github.com/redis/go-redis/v9"
 )
 
 var (
@@ -27,12 +27,12 @@ type hookListener struct {
 	fn func(hooks.Event)
 }
 
-// Init installs the process-wide hub. A nil Redis client keeps fan-out in-process
-// (unit tests). Production always has Redis from server startup.
-func Init(client *redis.Client) {
+// Init installs the process-wide hub. A nil bridge keeps fan-out in-process
+// (unit tests); the server passes its state store.
+func Init(bridge PubSub) {
 	hubMu.Lock()
 	defer hubMu.Unlock()
-	hub = NewHub(client)
+	hub = NewHub(bridge)
 }
 
 func Ready() bool {
@@ -82,6 +82,8 @@ type TaskHookMeta struct {
 	MemberName       string
 	SprintID         int
 	SprintName       string
+	// ActorVia is "local_agent" when the actor's local AI agent made the change.
+	ActorVia string
 }
 
 func hookEvent(actorID, taskID, projectID int, typ string, meta *TaskHookMeta) hooks.Event {
@@ -107,6 +109,7 @@ func hookEvent(actorID, taskID, projectID int, typ string, meta *TaskHookMeta) h
 		ev.MemberName = meta.MemberName
 		ev.SprintID = meta.SprintID
 		ev.SprintName = meta.SprintName
+		ev.ActorVia = meta.ActorVia
 	}
 	return ev
 }
@@ -424,9 +427,18 @@ func AfterJoinReviewed(email, message string, approved bool) {
 	})
 }
 
+// ownerCanSeeProject is a variable so tests can run without a database.
+var ownerCanSeeProject = func(projectID, userID int) bool {
+	_, err := storage.GetAccessibleProjectByID(projectID, userID)
+	return err == nil
+}
+
 func audience(ownerID, projectID int, extraProjectIDs ...int) []int {
 	users := make([]int, 0, 8)
-	if ownerID > 0 {
+	// The task's creator hears about a project task only while they can still
+	// open the project: someone removed from it would otherwise keep getting
+	// live updates for every task they once created there.
+	if ownerID > 0 && (projectID <= 0 || ownerCanSeeProject(projectID, ownerID)) {
 		users = append(users, ownerID)
 	}
 	if projectID > 0 {
@@ -455,4 +467,38 @@ func AfterExtensionsReload(actorID int) {
 		Type:    TypeExtensionsReloaded,
 		ActorID: actorID,
 	})
+}
+
+// SubscriberCount is how many live-update streams this process is serving.
+func SubscriberCount() int {
+	h := currentHub()
+	if h == nil {
+		return 0
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	n := 0
+	for _, subs := range h.channels {
+		n += len(subs)
+	}
+	return n
+}
+
+// AfterCeremonyChange tells project members a ceremony session changed. Key is "kind:sessionID"
+// so open session windows can refetch just that session.
+func AfterCeremonyChange(actorID, projectID int, kind string, sessionID int) {
+	h := currentHub()
+	if h == nil || projectID <= 0 {
+		return
+	}
+	users, err := storage.ProjectMemberUserIDs(projectID)
+	if err != nil {
+		return
+	}
+	h.Publish(Event{
+		Type:      TypeCeremonyUpdated,
+		ProjectID: projectID,
+		ActorID:   actorID,
+		Key:       kind + ":" + strconv.Itoa(sessionID),
+	}, users)
 }

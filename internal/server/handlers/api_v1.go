@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -28,6 +29,8 @@ type apiTaskJSON struct {
 	Description       string             `json:"description"`
 	Completed         bool               `json:"completed"`
 	DueDate           string             `json:"due_date"`
+	StartDate         string             `json:"start_date,omitempty"`
+	Version           int                `json:"version"`
 	ProjectID         *int               `json:"project_id,omitempty"`
 	Project           string             `json:"project,omitempty"`
 	Priority          int                `json:"priority"`
@@ -41,11 +44,14 @@ type apiTaskJSON struct {
 	ModifiedAt        string             `json:"modified_at"`
 	StatusID          *int               `json:"status_id,omitempty"`
 	StatusName        string             `json:"status_name,omitempty"`
-	EstimatePoints    *int               `json:"estimate_points,omitempty"`
+	EstimateHours     *float64           `json:"estimate_hours,omitempty"`
+	Refinement        string             `json:"refinement,omitempty"`
 	TimeSpentMinutes  int                `json:"time_spent_minutes,omitempty"`
 	ProjectWorkflow   string             `json:"project_workflow,omitempty"`
 	ClaimedBy         *int               `json:"claimed_by"`
 	ClaimedByName     string             `json:"claimed_by_name,omitempty"`
+	ReviewerID        *int               `json:"reviewer_id"`
+	ReviewerName      string             `json:"reviewer_name,omitempty"`
 	SprintID          *int               `json:"sprint_id,omitempty"`
 	SprintName        string             `json:"sprint_name,omitempty"`
 	ParentTitle       string             `json:"parent_title,omitempty"`
@@ -66,36 +72,47 @@ type apiTaskListResponse struct {
 }
 
 type apiTaskCreateRequest struct {
-	Title          string                     `json:"title"`
-	Description    string                     `json:"description"`
-	DueDate        string                     `json:"due_date"`
-	ProjectID      *int                       `json:"project_id"`
-	ParentID       *int                       `json:"parent_id"`
-	Priority       *int                       `json:"priority"`
-	Completed      *bool                      `json:"completed"`
-	TagIDs         []int                      `json:"tag_ids"`
-	StatusID       *int                       `json:"status_id"`
-	EstimatePoints *int                       `json:"estimate_points"`
-	SprintID       *int                       `json:"sprint_id"`
-	Fields         map[string]json.RawMessage `json:"fields"`
-	Recurrence     *apiRecurrenceInput        `json:"recurrence"`
+	Title         string                     `json:"title"`
+	Description   string                     `json:"description"`
+	DueDate       string                     `json:"due_date"`
+	StartDate     string                     `json:"start_date"`
+	ProjectID     *int                       `json:"project_id"`
+	ParentID      *int                       `json:"parent_id"`
+	Priority      *int                       `json:"priority"`
+	Completed     *bool                      `json:"completed"`
+	TagIDs        []int                      `json:"tag_ids"`
+	StatusID      *int                       `json:"status_id"`
+	EstimateHours *float64                   `json:"estimate_hours"`
+	Refinement    *string                    `json:"refinement"`
+	SprintID      *int                       `json:"sprint_id"`
+	Fields        map[string]json.RawMessage `json:"fields"`
+	Recurrence    *apiRecurrenceInput        `json:"recurrence"`
 }
 
 type apiTaskPatchRequest struct {
-	Title          *string         `json:"title"`
-	Description    *string         `json:"description"`
-	DueDate        *string         `json:"due_date"`
-	ProjectID      optionalInt     `json:"project_id"`
-	ParentID       **int           `json:"parent_id"`
-	Priority       *int            `json:"priority"`
-	Completed      *bool           `json:"completed"`
-	TagIDs         *[]int          `json:"tag_ids"`
-	ClearDue       *bool           `json:"clear_due_date"`
-	StatusID       **int           `json:"status_id"`
-	EstimatePoints optionalInt     `json:"estimate_points"`
-	SprintID       optionalInt     `json:"sprint_id"`
-	Fields         optionalJSONMap    `json:"fields"`
-	Recurrence     optionalRecurrence `json:"recurrence"`
+	Title         *string            `json:"title"`
+	Description   *string            `json:"description"`
+	DueDate       *string            `json:"due_date"`
+	StartDate     optionalString     `json:"start_date"`
+	ProjectID     optionalInt        `json:"project_id"`
+	ParentID      **int              `json:"parent_id"`
+	Priority      *int               `json:"priority"`
+	Completed     *bool              `json:"completed"`
+	TagIDs        *[]int             `json:"tag_ids"`
+	ClearDue      *bool              `json:"clear_due_date"`
+	StatusID      **int              `json:"status_id"`
+	EstimateHours optionalFloat      `json:"estimate_hours"`
+	Refinement    optionalString     `json:"refinement"`
+	SprintID      optionalInt        `json:"sprint_id"`
+	Fields        optionalJSONMap    `json:"fields"`
+	Recurrence    optionalRecurrence `json:"recurrence"`
+	// ExpectedStatusID is the column the client last saw the task in. When
+	// set and the task has moved since, the PATCH is refused with 409.
+	ExpectedStatusID *int `json:"expected_status_id"`
+	// ExpectedVersion is the task version the client edited from. When set
+	// and the task has changed since, nothing is saved and the response is
+	// 409 stale_task carrying the current task.
+	ExpectedVersion *int `json:"expected_version"`
 }
 
 // optionalJSONMap distinguishes omitted vs present object for JSON merge patches.
@@ -179,6 +196,10 @@ type apiTaskReorderRequest struct {
 	PerPage  *int    `json:"per_page"`
 	Project  *string `json:"project"`
 	StatusID *int    `json:"status_id"`
+	// MovedTaskID and FromStatusID describe the drag the client made. When
+	// both are set, a board that no longer matches is refused with 409.
+	MovedTaskID  *int `json:"moved_task_id"`
+	FromStatusID *int `json:"from_status_id"`
 }
 
 type apiReorderOKResponse struct {
@@ -208,6 +229,10 @@ type apiProjectJSON struct {
 	Slug                     string   `json:"slug,omitempty"`
 	Pinned                   bool     `json:"pinned"`
 	PinPosition              *int     `json:"pin_position,omitempty"`
+	// LocalAgentsEnabled is the project's switch; LocalAgentsAllowed is whether
+	// the caller's own local AI agent may work here (switch and role permission).
+	LocalAgentsEnabled bool `json:"local_agents_enabled"`
+	LocalAgentsAllowed bool `json:"local_agents_allowed"`
 }
 
 type apiTagCreateRequest struct {
@@ -246,6 +271,7 @@ type apiProjectPatchRequest struct {
 	OrgImport                string               `json:"org_import"`
 	OrgImportMembers         []apiOrgImportMember `json:"org_import_members"`
 	Slug                     *string              `json:"slug"`
+	LocalAgentsEnabled       *bool                `json:"local_agents_enabled"`
 }
 
 func orgImportMembersFromAPI(in []apiOrgImportMember) []storage.OrgImportMember {
@@ -296,6 +322,8 @@ type apiTaskEventJSON struct {
 	ActorUserID   int                    `json:"actor_user_id,omitempty"`
 	ActorUserName string                 `json:"actor_user_name,omitempty"`
 	ActorEmail    string                 `json:"actor_email,omitempty"`
+	// ActorVia is "local_agent" when the actor's local AI agent made the change.
+	ActorVia string `json:"actor_via,omitempty"`
 }
 
 func tagToAPIJSON(t storage.Tag) apiTagJSON {
@@ -317,6 +345,8 @@ func taskToAPIJSONOpts(t tasks.Task, listOnly bool) apiTaskJSON {
 		Description:       t.Description,
 		Completed:         t.Completed,
 		DueDate:           t.DueDate,
+		StartDate:         t.StartDate,
+		Version:           t.Version,
 		Priority:          t.Priority,
 		Position:          t.Position,
 		ChildCount:        t.ChildCount,
@@ -325,7 +355,8 @@ func taskToAPIJSONOpts(t tasks.Task, listOnly bool) apiTaskJSON {
 		CreatedAt:         t.DateCreated,
 		ModifiedAt:        t.DateModified,
 		StatusName:        t.StatusName,
-		EstimatePoints:    t.EstimatePoints,
+		EstimateHours:     t.EstimateHours,
+		Refinement:        t.Refinement,
 		TimeSpentMinutes:  t.TimeSpentMinutes,
 		ProjectWorkflow:   t.ProjectWorkflow,
 		ClaimedByName:     t.ClaimedByName,
@@ -350,6 +381,11 @@ func taskToAPIJSONOpts(t tasks.Task, listOnly bool) apiTaskJSON {
 	if t.ClaimedBy > 0 {
 		cid := t.ClaimedBy
 		out.ClaimedBy = &cid
+	}
+	if t.ReviewerID > 0 {
+		rid := t.ReviewerID
+		out.ReviewerID = &rid
+		out.ReviewerName = t.ReviewerName
 	}
 	if t.SprintID > 0 {
 		sid := t.SprintID
@@ -405,6 +441,29 @@ func taskToAPIJSON(t tasks.Task) apiTaskJSON {
 
 func taskToAPIJSONList(t tasks.Task) apiTaskJSON {
 	return taskToAPIJSONOpts(t, true)
+}
+
+// maxJSONBodyBytes caps JSON request bodies, matching what decodeJSONBody reads.
+const maxJSONBodyBytes = 1 << 20
+
+// multipartOverheadBytes is room for form fields and boundaries on top of a
+// file size limit.
+const multipartOverheadBytes = 1 << 20
+
+// limitBody caps how much of the request body the handler can read. Past n the
+// read fails, so an oversized upload can't fill memory or the temp folder
+// (ParseMultipartForm alone only limits what it keeps in memory).
+func limitBody(w http.ResponseWriter, r *http.Request, n int64) {
+	r.Body = http.MaxBytesReader(w, r.Body, n)
+}
+
+// removeMultipartFiles deletes the temp files ParseMultipartForm spilled to
+// disk. net/http only cleans up the form on the request it created, and
+// middleware may have handed this handler a copy, so handlers defer this.
+func removeMultipartFiles(r *http.Request) {
+	if r.MultipartForm != nil {
+		_ = r.MultipartForm.RemoveAll()
+	}
 }
 
 func decodeJSONBody(r *http.Request, dest interface{}) error {
@@ -474,6 +533,13 @@ func APIV1TasksRouter(w http.ResponseWriter, r *http.Request) {
 		case "time-entries":
 			handleTaskTimeEntries(w, r, id, parts[2:])
 			return
+		case "time-blocks":
+			if len(parts) != 2 {
+				utils.APIJSONError(w, http.StatusNotFound, "not_found", "Not found.")
+				return
+			}
+			handleTaskTimeBlocks(w, r, id)
+			return
 		case "attachments":
 			apiV1TaskAttachments(w, r, id, parts[2:])
 			return
@@ -483,6 +549,20 @@ func APIV1TasksRouter(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			apiV1TaskClaim(w, r, id)
+			return
+		case "reviewer":
+			if len(parts) != 2 {
+				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid task path.")
+				return
+			}
+			apiV1TaskReviewer(w, r, id)
+			return
+		case "snooze":
+			if len(parts) != 2 {
+				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid task path.")
+				return
+			}
+			apiV1TaskSnooze(w, r, id)
 			return
 		case "archive":
 			if len(parts) != 2 || r.Method != http.MethodPost {
@@ -557,6 +637,7 @@ func apiV1ListTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	tz := GetUserTimezoneByID(userID)
 	fc := filterContextFromRequest(r)
+	fc.ExcludeProjectIDs = utils.LocalAgentBlockedProjectIDs(r)
 	page := fc.Page
 	if page <= 0 {
 		page = 1
@@ -585,7 +666,7 @@ func apiV1ListTasks(w http.ResponseWriter, r *http.Request) {
 	sprintFilter := parseSprintFilter(fc.Sprint)
 	filters := fc.ToListFilters()
 	includeRemoved := tasks.IsRemovedTagFilter(filters)
-	completedCount, incompleteCount := completedIncompleteCounts(&userID, projectFilter, sprintFilter, includeRemoved)
+	completedCount, incompleteCount := completedIncompleteCounts(&userID, projectFilter, sprintFilter, includeRemoved, fc.ExcludeProjectIDs)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(apiTaskListResponse{
 		Tasks:           out,
@@ -644,18 +725,20 @@ func apiV1CreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	in := domain.CreateTaskInput{
-		Title:          req.Title,
-		Description:    req.Description,
-		DueDate:        req.DueDate,
-		ProjectID:      req.ProjectID,
-		ParentID:       req.ParentID,
-		Priority:       priority,
-		Completed:      completed,
-		TagIDs:         req.TagIDs,
-		StatusID:       req.StatusID,
-		EstimatePoints: req.EstimatePoints,
-		SprintID:       req.SprintID,
-		Fields:         req.Fields,
+		Title:         req.Title,
+		Description:   req.Description,
+		DueDate:       req.DueDate,
+		StartDate:     req.StartDate,
+		ProjectID:     req.ProjectID,
+		ParentID:      req.ParentID,
+		Priority:      priority,
+		Completed:     completed,
+		TagIDs:        req.TagIDs,
+		StatusID:      req.StatusID,
+		EstimateHours: req.EstimateHours,
+		Refinement:    req.Refinement,
+		SprintID:      req.SprintID,
+		Fields:        req.Fields,
 	}
 	newID, err := domain.CreateTask(r.Context(), userID, in)
 	if err != nil {
@@ -719,8 +802,10 @@ func apiV1PatchTask(w http.ResponseWriter, r *http.Request, taskID int) {
 	if req.ClearDue != nil && *req.ClearDue {
 		in.ClearDue = true
 	}
+	in.StartDate = req.StartDate.toPatchString()
 	in.ProjectID = req.ProjectID.toPatchInt(true)
-	in.EstimatePoints = req.EstimatePoints.toPatchInt(false)
+	in.EstimateHours = req.EstimateHours.toPatchFloat()
+	in.Refinement = req.Refinement.toPatchString()
 	in.SprintID = req.SprintID.toPatchInt(true)
 	if req.Fields.Set {
 		in.Fields = req.Fields.Values
@@ -728,6 +813,44 @@ func apiV1PatchTask(w http.ResponseWriter, r *http.Request, taskID int) {
 	if req.Recurrence.Set && !req.Recurrence.Null {
 		if err := validateRecurrenceInputForAPI(req.Recurrence.Value); err != nil {
 			utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			return
+		}
+	}
+
+	if req.ExpectedStatusID != nil || req.ExpectedVersion != nil {
+		// Check access first so a 409 never reveals anything to a non-member.
+		if canRead, _, _, err := storage.CanUserAccessTask(taskID, userID); err != nil || !canRead {
+			utils.APIJSONError(w, http.StatusNotFound, "not_found", "Task not found.")
+			return
+		}
+	}
+	if req.ExpectedVersion != nil {
+		// Held across the task update and the recurrence save below, so the
+		// whole PATCH lands on the version the client edited or not at all.
+		// (UpdateTask is not given ExpectedVersion: it would try to take the
+		// same lock on another connection and wait on itself.)
+		unlock, err := domain.LockTaskAtVersion(r.Context(), taskID, *req.ExpectedVersion)
+		if err != nil {
+			switch {
+			case errors.Is(err, domain.ErrStaleTask):
+				writeStaleTask(w, taskID, userID)
+			case errors.Is(err, domain.ErrNotFound):
+				utils.APIJSONError(w, http.StatusNotFound, "not_found", "Task not found.")
+			default:
+				utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to update task.")
+			}
+			return
+		}
+		defer unlock()
+	}
+	if req.ExpectedStatusID != nil {
+		fields, err := storage.GetWorkflowFieldsForTasks([]int{taskID})
+		if err != nil {
+			utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to update task.")
+			return
+		}
+		if f, ok := fields[taskID]; ok && f.StatusID != *req.ExpectedStatusID {
+			utils.APIJSONError(w, http.StatusConflict, "stale_board", "This task has moved since your board loaded. Refresh to see the latest changes.")
 			return
 		}
 	}
@@ -777,6 +900,22 @@ func apiV1PatchTask(w http.ResponseWriter, r *http.Request, taskID int) {
 	json.NewEncoder(w).Encode(out)
 }
 
+// writeStaleTask answers a PATCH made from an out-of-date copy: 409 with the
+// task as it is now, so the client can show what changed instead of
+// overwriting it.
+func writeStaleTask(w http.ResponseWriter, taskID, userID int) {
+	body := map[string]interface{}{
+		"error":   "stale_task",
+		"message": "This task was changed somewhere else since you opened it. Nothing was saved.",
+	}
+	if task, err := tasks.FetchTaskByIDForUser(taskID, userID, GetUserTimezoneByID(userID), 1); err == nil {
+		body["task"] = taskToAPIJSON(task)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
 func apiV1DeleteTask(w http.ResponseWriter, r *http.Request, taskID int) {
 	userID, ok := apiUserFromRequest(r)
 	if !ok {
@@ -818,6 +957,10 @@ func apiV1DeleteTask(w http.ResponseWriter, r *http.Request, taskID int) {
 			}
 			if errors.Is(err, domain.ErrValidation) {
 				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+				return
+			}
+			if errors.Is(err, domain.ErrForbidden) {
+				utils.APIJSONError(w, http.StatusForbidden, "forbidden", "You can't delete this task or move its subtasks there.")
 				return
 			}
 			utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to reparent subtasks.")
@@ -1027,12 +1170,12 @@ func apiV1UndoTasks(w http.ResponseWriter, r *http.Request) {
 
 	var snaps []DeletedTaskSnapshot
 	if strings.TrimSpace(req.UndoToken) != "" {
-		redisSnaps, err := utils.LoadUndoToken(r.Context(), userID, req.UndoToken)
+		storedSnaps, err := utils.LoadUndoToken(r.Context(), userID, req.UndoToken)
 		if err != nil {
 			utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
-		snaps = fromRedisUndoSnapshots(redisSnaps)
+		snaps = fromUndoSnapshots(storedSnaps)
 	} else {
 		pu, err := loadPendingUndo(r)
 		if err != nil {
@@ -1087,6 +1230,7 @@ func apiV1TaskEvents(w http.ResponseWriter, r *http.Request, taskID int) {
 			ActorUserID:   ev.UserID,
 			ActorUserName: ev.ActorUserName,
 			ActorEmail:    ev.ActorEmail,
+			ActorVia:      metadataString(meta, "via"),
 		})
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1115,7 +1259,24 @@ func apiV1ReorderTasks(w http.ResponseWriter, r *http.Request) {
 		projectFilter = parseProjectFilter(*req.Project)
 	}
 
-	if err := domain.ReorderTasks(r.Context(), userID, req.TaskIDs, projectFilter, req.ParentID, req.StatusID); err != nil {
+	var guard *domain.ReorderGuard
+	if req.MovedTaskID != nil && req.FromStatusID != nil {
+		guard = &domain.ReorderGuard{MovedTaskID: *req.MovedTaskID, FromStatusID: *req.FromStatusID}
+	}
+
+	if err := domain.ReorderTasks(r.Context(), userID, req.TaskIDs, projectFilter, req.ParentID, req.StatusID, guard); err != nil {
+		if errors.Is(err, domain.ErrStaleBoard) {
+			utils.APIJSONError(w, http.StatusConflict, "stale_board", "This board is out of date. Refresh to see the latest changes.")
+			return
+		}
+		if errors.Is(err, domain.ErrConflict) {
+			utils.APIJSONError(w, http.StatusConflict, "conflict", err.Error())
+			return
+		}
+		if errors.Is(err, domain.ErrForbidden) {
+			utils.APIJSONError(w, http.StatusForbidden, "forbidden", sharingClientMessage(err, "Forbidden."))
+			return
+		}
 		if errors.Is(err, domain.ErrValidation) {
 			utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Task does not belong to user or mismatched project/parent.")
 			return
@@ -1202,6 +1363,7 @@ func apiV1ListProjects(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to list projects.")
 		return
 	}
+	projects = withoutProjects(projects, utils.LocalAgentBlockedProjectIDs(r))
 	pins, err := storage.GetProjectPinPositions(userID)
 	if err != nil {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to list projects.")
@@ -1312,7 +1474,7 @@ func apiV1PatchProject(w http.ResponseWriter, r *http.Request, projectID int) {
 	}
 	hasOther := req.Name != nil || req.Description != nil || req.WorkflowMode != nil || req.BacklogName != nil || req.BacklogDescription != nil ||
 		req.AutoCreateNextSprint != nil || req.AutoSprintLengthDays.Set || req.AutoSprintLockDaysBefore.Set
-	if req.OrganizationID == nil && req.Slug == nil && !hasOther {
+	if req.OrganizationID == nil && req.Slug == nil && req.LocalAgentsEnabled == nil && !hasOther {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Nothing to update.")
 		return
 	}
@@ -1332,6 +1494,12 @@ func apiV1PatchProject(w http.ResponseWriter, r *http.Request, projectID int) {
 	}
 	if req.Slug != nil {
 		if _, err = domain.SetProjectSlug(r.Context(), userID, projectID, *req.Slug); err != nil {
+			writeProjectPatchError(w, err)
+			return
+		}
+	}
+	if req.LocalAgentsEnabled != nil {
+		if err = domain.SetProjectLocalAgents(r.Context(), userID, projectID, *req.LocalAgentsEnabled); err != nil {
 			writeProjectPatchError(w, err)
 			return
 		}
@@ -1471,9 +1639,22 @@ func APIV1TagsRouter(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	id, err := strconv.Atoi(sub)
+	parts := strings.Split(sub, "/")
+	id, err := strconv.Atoi(parts[0])
 	if err != nil || id <= 0 {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid tag id.")
+		return
+	}
+	if len(parts) == 2 && parts[1] == "usage" {
+		if r.Method != http.MethodGet {
+			utils.APIJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.")
+			return
+		}
+		apiV1TagUsage(w, r, id)
+		return
+	}
+	if len(parts) != 1 {
+		utils.APIJSONError(w, http.StatusNotFound, "not_found", "Not found.")
 		return
 	}
 	switch r.Method {
@@ -1510,8 +1691,12 @@ func apiV1ListTags(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to list tags.")
 		return
 	}
+	blocked := utils.LocalAgentBlockedProjectIDs(r)
 	out := make([]apiTagJSON, 0, len(tags))
 	for _, t := range tags {
+		if t.ProjectID != nil && slices.Contains(blocked, *t.ProjectID) {
+			continue
+		}
 		out = append(out, tagToAPIJSON(t))
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1606,4 +1791,52 @@ func apiV1DeleteTag(w http.ResponseWriter, r *http.Request, tagID int) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func apiV1TagUsage(w http.ResponseWriter, r *http.Request, tagID int) {
+	userID, ok := apiUserFromRequest(r)
+	if !ok {
+		utils.APIJSONError(w, http.StatusUnauthorized, "unauthorized", "Not authenticated.")
+		return
+	}
+	count, err := domain.TagUsageCount(r.Context(), userID, tagID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			utils.APIJSONError(w, http.StatusNotFound, "not_found", "Tag not found.")
+			return
+		}
+		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to load tag usage.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]int{"task_count": count})
+}
+
+// optionalFloat distinguishes omitted / null / value for JSON patch fields.
+type optionalFloat struct {
+	Set   bool
+	Null  bool
+	Value float64
+}
+
+func (o *optionalFloat) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if string(b) == "null" {
+		o.Null = true
+		return nil
+	}
+	return json.Unmarshal(b, &o.Value)
+}
+
+func (o optionalFloat) toPatchFloat() **float64 {
+	if !o.Set {
+		return nil
+	}
+	if o.Null {
+		var clear *float64
+		return &clear
+	}
+	v := o.Value
+	ptr := &v
+	return &ptr
 }

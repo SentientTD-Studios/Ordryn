@@ -31,6 +31,8 @@ function queryString(value: unknown): string {
 onMounted(() => {
   linkID.value = queryString(route.query.id)
   linkToken.value = queryString(route.query.token)
+  // Keep the token in memory only, out of the address bar and browser history.
+  if (route.query.token !== undefined) void router.replace({ query: {} })
   if (!linkID.value || !linkToken.value) {
     state.value = 'failed'
     error.value = 'This confirmation link is incomplete. Copy the whole link from the email, or request a new one below.'

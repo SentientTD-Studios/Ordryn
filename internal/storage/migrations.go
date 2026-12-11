@@ -5,8 +5,10 @@ import (
 	"fmt"
 )
 
-// RunMigrations attempts to create required tables and apply non-destructive migrations.
-// It continues on errors, but returns an aggregated error if all operations fail.
+// RunMigrations creates required tables and applies migrations, in dependency
+// order, on every startup. There is no record of which migrations have run, so
+// each step must be safe to re-run. A failing step is logged and the rest still
+// run; if any step fails, it returns an error counting the failures.
 func RunMigrations() error {
 	errCount := 0
 
@@ -29,6 +31,11 @@ func RunMigrations() error {
 	// Ensure projects table exists
 	if err := CreateProjectsTable(); err != nil {
 		fmt.Printf("migration: CreateProjectsTable failed: %v\n", err)
+		errCount++
+	}
+	// Every project read selects local_agents_enabled, so add it before anything reads projects.
+	if err := MigrateProjectsAddLocalAgents(); err != nil {
+		fmt.Printf("migration: MigrateProjectsAddLocalAgents failed: %v\n", err)
 		errCount++
 	}
 
@@ -207,6 +214,10 @@ func RunMigrations() error {
 		fmt.Printf("migration: MigrateProjectsAddArchived failed: %v\n", err)
 		errCount++
 	}
+	if err := MigrateProjectsAddIsTemplate(); err != nil {
+		fmt.Printf("migration: MigrateProjectsAddIsTemplate failed: %v\n", err)
+		errCount++
+	}
 	if err := MigrateProjectsAddBacklogName(); err != nil {
 		fmt.Printf("migration: MigrateProjectsAddBacklogName failed: %v\n", err)
 		errCount++
@@ -297,6 +308,10 @@ func RunMigrations() error {
 	}
 	if err := CreateTaskCommentsTable(); err != nil {
 		fmt.Printf("migration: CreateTaskCommentsTable failed: %v\n", err)
+		errCount++
+	}
+	if err := MigrateCommentReactions(); err != nil {
+		fmt.Printf("migration: MigrateCommentReactions failed: %v\n", err)
 		errCount++
 	}
 
@@ -470,6 +485,10 @@ func RunMigrations() error {
 		fmt.Printf("migration: MigrateGrantSiteCreatePermissions failed: %v\n", err)
 		errCount++
 	}
+	if err := MigrateGrantAgentPermissions(); err != nil {
+		fmt.Printf("migration: MigrateGrantAgentPermissions failed: %v\n", err)
+		errCount++
+	}
 	if err := MigrateSiteSettingsAddSiteMode(); err != nil {
 		fmt.Printf("migration: MigrateSiteSettingsAddSiteMode failed: %v\n", err)
 		errCount++
@@ -506,8 +525,116 @@ func RunMigrations() error {
 		errCount++
 	}
 	// Needs organizations and projects.organization_id, so it runs after them.
+	if err := MigrateProjectStatusUpdates(); err != nil {
+		fmt.Printf("migration: MigrateProjectStatusUpdates failed: %v\n", err)
+		errCount++
+	}
 	if err := MigrateSavedViewsForQueries(); err != nil {
 		fmt.Printf("migration: MigrateSavedViewsForQueries failed: %v\n", err)
+		errCount++
+	}
+	if err := MigrateSSO(); err != nil {
+		fmt.Printf("migration: MigrateSSO failed: %v\n", err)
+		errCount++
+	}
+	if err := MigrateSecurityPolicy(); err != nil {
+		fmt.Printf("migration: MigrateSecurityPolicy failed: %v\n", err)
+		errCount++
+	}
+
+	if err := CreatePasskeyTables(); err != nil {
+		fmt.Printf("migration: CreatePasskeyTables failed: %v\n", err)
+		errCount++
+	}
+
+	if err := MigrateGuests(); err != nil {
+		fmt.Printf("migration: MigrateGuests failed: %v\n", err)
+		errCount++
+	}
+	if err := MigrateMaintenance(); err != nil {
+		fmt.Printf("migration: MigrateMaintenance failed: %v\n", err)
+		errCount++
+	}
+	if err := MigrateAuditStream(); err != nil {
+		fmt.Printf("migration: MigrateAuditStream failed: %v\n", err)
+		errCount++
+	}
+
+	if err := MigrateTasksAddReviewer(); err != nil {
+		fmt.Printf("migration: MigrateTasksAddReviewer failed: %v\n", err)
+		errCount++
+	}
+
+	if err := MigrateTasksAddStartDate(); err != nil {
+		fmt.Printf("migration: MigrateTasksAddStartDate failed: %v\n", err)
+		errCount++
+	}
+
+	if err := CreateTaskSnoozesTable(); err != nil {
+		fmt.Printf("migration: CreateTaskSnoozesTable failed: %v\n", err)
+		errCount++
+	}
+
+	if err := CreateRequestFormTables(); err != nil {
+		fmt.Printf("migration: CreateRequestFormTables failed: %v\n", err)
+		errCount++
+	}
+
+	if err := MigrateUsersAddOnboarding(); err != nil {
+		fmt.Printf("migration: MigrateUsersAddOnboarding failed: %v\n", err)
+		errCount++
+	}
+
+	// Needs project_members, tasks (claims, reviewers), custom fields and watches.
+	if err := MigrateReleaseLostProjectAccess(); err != nil {
+		fmt.Printf("migration: MigrateReleaseLostProjectAccess failed: %v\n", err)
+		errCount++
+	}
+
+	// Needs projects, users and project_sprints.
+	if err := CreateCeremonyTables(); err != nil {
+		fmt.Printf("migration: CreateCeremonyTables failed: %v\n", err)
+		errCount++
+	}
+	if err := CreateCeremonyItemTables(); err != nil {
+		fmt.Printf("migration: CreateCeremonyItemTables failed: %v\n", err)
+		errCount++
+	}
+
+	// Needs tasks, projects, task_templates and custom_field_values.
+	if err := MigrateTasksAddEstimateHours(); err != nil {
+		fmt.Printf("migration: MigrateTasksAddEstimateHours failed: %v\n", err)
+		errCount++
+	}
+
+	// Needs task_time_entries, tasks and users.
+	if err := CreateTimeBlockTables(); err != nil {
+		fmt.Printf("migration: CreateTimeBlockTables failed: %v\n", err)
+		errCount++
+	}
+
+	// Needs tasks and tags.
+	if err := MigrateSearchWords(); err != nil {
+		fmt.Printf("migration: MigrateSearchWords failed: %v\n", err)
+		errCount++
+	}
+	// Needs tasks, task_tags, custom_field_values and task_recurrence.
+	if err := MigrateTasksAddVersion(); err != nil {
+		fmt.Printf("migration: MigrateTasksAddVersion failed: %v\n", err)
+		errCount++
+	}
+	if err := CreateChatServersTables(); err != nil {
+		fmt.Printf("migration: CreateChatServersTables failed: %v\n", err)
+		errCount++
+	}
+	// Needs task_comments, api_keys and user_notifications.
+	if err := MigrateLocalAgentAttribution(); err != nil {
+		fmt.Printf("migration: MigrateLocalAgentAttribution failed: %v\n", err)
+		errCount++
+	}
+	// Needs project_role_defs and roles, after every step that seeds roles.
+	if err := MigrateGrantLocalAgentsUse(); err != nil {
+		fmt.Printf("migration: MigrateGrantLocalAgentsUse failed: %v\n", err)
 		errCount++
 	}
 

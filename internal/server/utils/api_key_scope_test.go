@@ -101,6 +101,7 @@ func TestProjectKeyDeniesEverythingElse(t *testing.T) {
 		{http.MethodGet, "/api/v2/export"},
 		{http.MethodPost, "/api/v2/import"},
 		{http.MethodGet, "/api/v2/tags"},
+		{http.MethodGet, "/api/v2/tags/1/usage"},
 		{http.MethodGet, "/api/v2/admin/users"},
 		{http.MethodGet, "/api/v2/notifications"},
 	}
@@ -190,6 +191,21 @@ func TestProjectKeyPinsTaskListToProject(t *testing.T) {
 	}
 	if got := r.URL.Query().Get("q"); got != "bug" {
 		t.Fatalf("other params should survive, q=%q", got)
+	}
+}
+
+func TestProjectKeyPinsSearchToProject(t *testing.T) {
+	p := projectKey(storage.APIScopeTasksRead)
+	r := httptest.NewRequest(http.MethodGet, "/api/v2/search?project=99&q=bug", nil)
+	if err := authorizeProjectKeyRequest(r, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.URL.Query().Get("project"); got != "10" {
+		t.Fatalf("project=%q want 10", got)
+	}
+	noRead := projectKey(storage.APIScopeCommentsWrite)
+	if got := scopedStatus(t, noRead, http.MethodGet, "/api/v2/search?q=x", ""); got != http.StatusForbidden {
+		t.Errorf("search without tasks:read: status %d, want 403", got)
 	}
 }
 

@@ -402,6 +402,7 @@ func projectExtensionPatchHandler(w http.ResponseWriter, r *http.Request, projec
 		return
 	}
 	var req projectExtensionPatch
+	limitBody(w, r, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON.")
 		return
@@ -496,6 +497,7 @@ func projectMemberExtensionPatch(w http.ResponseWriter, r *http.Request, project
 		}
 	}
 	var req projectExtensionPatch
+	limitBody(w, r, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON.")
 		return
@@ -819,6 +821,7 @@ func projectExtensionStore(w http.ResponseWriter, r *http.Request, projectID int
 		_ = json.NewEncoder(w).Encode(doc)
 	case http.MethodPut:
 		var body extensionStorePutBody
+		limitBody(w, r, maxJSONBodyBytes)
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON.")
 			return

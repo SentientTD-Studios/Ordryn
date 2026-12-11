@@ -114,7 +114,8 @@ func autoWatchTask(userID, taskID int) {
 
 // notifyTaskWatchers sends an in-app notification to everyone watching taskID
 // (directly or via its project) except the actor and anyone who lost access.
-func notifyTaskWatchers(actorID, taskID int, nType, title, body string) {
+// actorVia is "local_agent" when the actor's local AI agent made the change.
+func notifyTaskWatchers(actorID, taskID int, nType, title, body, actorVia string) {
 	recipients, err := storage.TaskWatcherRecipients(taskID)
 	if err != nil {
 		log.Printf("watch: recipients task %d: %v", taskID, err)
@@ -137,6 +138,7 @@ func notifyTaskWatchers(actorID, taskID int, nType, title, body string) {
 			TaskID:      taskID,
 			Title:       title,
 			Body:        body,
+			ActorVia:    actorVia,
 		})
 	}
 	if len(items) == 0 {
@@ -161,12 +163,12 @@ func taskTitleOrID(taskID int) string {
 
 // notifyWatchersCompletion tells watchers a task was completed or reopened and,
 // on completion, tells watchers of tasks it blocked when they become unblocked.
-func notifyWatchersCompletion(actorID, taskID int, completed bool) {
+func notifyWatchersCompletion(actorID, taskID int, completed bool, actorVia string) {
 	title := taskTitleOrID(taskID)
 	if completed {
-		notifyTaskWatchers(actorID, taskID, NotificationTaskActivity, "Completed: "+title, "")
+		notifyTaskWatchers(actorID, taskID, NotificationTaskActivity, "Completed: "+title, "", actorVia)
 	} else {
-		notifyTaskWatchers(actorID, taskID, NotificationTaskActivity, "Reopened: "+title, "")
+		notifyTaskWatchers(actorID, taskID, NotificationTaskActivity, "Reopened: "+title, "", actorVia)
 		return
 	}
 	blocked, err := storage.ListTasksBlockedBy(taskID)
@@ -181,7 +183,7 @@ func notifyWatchersCompletion(actorID, taskID int, completed bool) {
 		if counts[id] > 0 {
 			continue
 		}
-		notifyTaskWatchers(actorID, id, NotificationTaskUnblocked, "Unblocked: "+taskTitleOrID(id), "Blocker completed: "+title)
+		notifyTaskWatchers(actorID, id, NotificationTaskUnblocked, "Unblocked: "+taskTitleOrID(id), "Blocker completed: "+title, actorVia)
 		live.AfterTaskChangeLive(actorID, id, live.TypeTaskUpdated)
 		triggerAutomationUnblocked(actorID, id)
 	}
@@ -272,6 +274,11 @@ func AddTaskLink(ctx context.Context, userID, taskID, otherID int, kind string) 
 		return nil, err
 	}
 	if linkType == storage.TaskLinkBlocks {
+		// A blocking link changes the other task too (it can stop it being
+		// completed), so read access to it isn't enough.
+		if err := requireTaskPermOnTask(otherID, userID, storage.PermTasksEdit); err != nil {
+			return nil, err
+		}
 		cycle, err := storage.BlockingPathExists(to, from)
 		if err != nil {
 			return nil, err
@@ -296,7 +303,7 @@ func AddTaskLink(ctx context.Context, userID, taskID, otherID int, kind string) 
 	live.AfterTaskChangeLive(userID, otherID, live.TypeTaskUpdated)
 	if linkType == storage.TaskLinkBlocks {
 		notifyTaskWatchers(userID, to, NotificationTaskActivity,
-			"Blocked: "+taskTitleOrID(to), "Now blocked by "+taskTitleOrID(from))
+			"Blocked: "+taskTitleOrID(to), "Now blocked by "+taskTitleOrID(from), "")
 	}
 	view := &TaskLinkView{LinkID: id, Kind: myKind, TaskID: otherID}
 	fillLinkTarget(view)

@@ -2,13 +2,14 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 
 	"GoTodo/internal/server/utils"
-
-	"github.com/redis/go-redis/v9"
+	"GoTodo/internal/statestore"
+	"GoTodo/internal/storage"
 )
 
 const deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
@@ -16,6 +17,13 @@ const deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 type deviceCodeRequest struct {
 	ClientName  string `json:"client_name"`
 	RedirectURI string `json:"redirect_uri"`
+	// Scopes is optional. ["profile:read"] asks for a short-lived sign-in key
+	// instead of a full-access personal key.
+	Scopes []string `json:"scopes"`
+	// ClientID and ClientSecret identify a chat server registered under
+	// Admin → Chat servers. Sign-in-only requests must include them.
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
 }
 
 type deviceTokenRequest struct {
@@ -32,7 +40,7 @@ func writeDeviceOAuthError(w http.ResponseWriter, status int, code string) {
 // DeviceAuthPublicChain wraps public device authorization API endpoints.
 func DeviceAuthPublicChain(handler http.HandlerFunc) http.HandlerFunc {
 	return utils.RequireAPIEnabled(
-		utils.RequireAPIRedis(
+		utils.RequireStateStore(
 			utils.RateLimitMiddleware(10, 1.0, 60, utils.KeyByIP)(handler),
 		),
 	)
@@ -46,6 +54,7 @@ func APIDeviceCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req deviceCodeRequest
+	limitBody(w, r, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
 		return
@@ -58,7 +67,39 @@ func APIDeviceCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	record, err := utils.CreateDeviceAuthRequest(r.Context(), req.ClientName, redirectURI)
+	scopes, err := utils.NormalizeDeviceScopes(req.Scopes)
+	if err != nil {
+		utils.APIJSONError(w, http.StatusBadRequest, "invalid_scope",
+			"Unsupported scope. Omit scopes for a full-access key, or request [\"profile:read\"].")
+		return
+	}
+
+	// Sign-in-only keys are for chat servers a site admin has registered: the
+	// request must carry that server's client ID and secret. Chat credentials
+	// never get a full-access key.
+	identity := len(scopes) > 0
+	hasClient := strings.TrimSpace(req.ClientID) != "" || strings.TrimSpace(req.ClientSecret) != ""
+	var chat *utils.DeviceChatServer
+	switch {
+	case identity:
+		cs, err := storage.AuthenticateChatServer(req.ClientID, req.ClientSecret)
+		if errors.Is(err, storage.ErrChatClientRejected) {
+			utils.APIJSONError(w, http.StatusUnauthorized, "invalid_client",
+				"This chat server isn't allowed to use Sign in with Ordryn. An Ordryn admin can add it under Admin → Chat servers.")
+			return
+		}
+		if err != nil {
+			utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to check the chat server.")
+			return
+		}
+		chat = &utils.DeviceChatServer{ID: cs.ID, Name: cs.Name, URL: cs.URL}
+	case hasClient:
+		utils.APIJSONError(w, http.StatusBadRequest, "invalid_scope",
+			"Chat server credentials can only request [\"profile:read\"].")
+		return
+	}
+
+	record, err := utils.CreateDeviceAuthRequest(r.Context(), req.ClientName, redirectURI, scopes, chat)
 	if err != nil {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to create device authorization request.")
 		return
@@ -78,6 +119,9 @@ func APIDeviceCode(w http.ResponseWriter, r *http.Request) {
 	if record.RedirectURI != "" {
 		resp["redirect_uri"] = record.RedirectURI
 	}
+	if len(record.Scopes) > 0 {
+		resp["scopes"] = record.Scopes
+	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(resp)
@@ -91,6 +135,7 @@ func APIDeviceToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req deviceTokenRequest
+	limitBody(w, r, maxJSONBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
 		return
@@ -107,7 +152,7 @@ func APIDeviceToken(w http.ResponseWriter, r *http.Request) {
 
 	record, plaintext, err := utils.ConsumeApprovedDeviceToken(r.Context(), req.DeviceCode)
 	if err != nil {
-		if err == redis.Nil {
+		if errors.Is(err, statestore.ErrNotFound) {
 			writeDeviceOAuthError(w, http.StatusBadRequest, "expired_token")
 			return
 		}
@@ -127,12 +172,20 @@ func APIDeviceToken(w http.ResponseWriter, r *http.Request) {
 			writeDeviceOAuthError(w, http.StatusBadRequest, "access_denied")
 			return
 		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		resp := map[string]interface{}{
 			"api_key":    plaintext,
 			"name":       record.KeyName,
 			"key_prefix": record.KeyPrefix,
-		})
+			"key_id":     record.KeyID,
+		}
+		if len(record.Scopes) > 0 {
+			resp["scopes"] = record.Scopes
+		}
+		if record.ExpiresAt != nil {
+			resp["expires_at"] = record.ExpiresAt
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(resp)
 		return
 	default:
 		writeDeviceOAuthError(w, http.StatusBadRequest, "expired_token")

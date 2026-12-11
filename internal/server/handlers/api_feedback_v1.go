@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"GoTodo/internal/config"
 	"GoTodo/internal/domain"
 	"GoTodo/internal/server/utils"
+	"GoTodo/internal/sessionstore"
 	"GoTodo/internal/storage"
 )
 
@@ -291,7 +291,7 @@ func setFeedbackCookie(w http.ResponseWriter, boardID int, value string, maxAge 
 		Path:     feedbackCookiePath(),
 		MaxAge:   maxAge,
 		HttpOnly: true,
-		Secure:   config.Cfg.UseHTTPS,
+		Secure:   sessionstore.SecureCookies(),
 		// Strict: the cookie is only ever needed by same-site fetches from the
 		// SPA, so it is never sent on cross-site requests (CSRF).
 		SameSite: http.SameSiteStrictMode,
@@ -307,13 +307,13 @@ func readFeedbackCookie(r *http.Request, boardID int) string {
 }
 
 // feedbackAllow applies one token bucket. It fails closed: public write
-// endpoints must not run unthrottled if Redis is unavailable.
+// endpoints must not run unthrottled without a state store.
 func feedbackAllow(w http.ResponseWriter, r *http.Request, key string, capacity int, refill float64, ttl int, msg string) bool {
-	if utils.RedisClient == nil {
+	if !utils.StateStoreAvailable() {
 		utils.APIJSONError(w, http.StatusServiceUnavailable, "unavailable", "Feedback boards are temporarily unavailable.")
 		return false
 	}
-	allowed, err := utils.AllowRequest(r.Context(), utils.RedisClient, "rl:tb:fb:"+key, capacity, refill, 1, ttl)
+	allowed, err := utils.AllowRequest(r.Context(), "rl:tb:fb:"+key, capacity, refill, ttl)
 	if err != nil {
 		utils.APIJSONError(w, http.StatusServiceUnavailable, "unavailable", "Feedback boards are temporarily unavailable.")
 		return false

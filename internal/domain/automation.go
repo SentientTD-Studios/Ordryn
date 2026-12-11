@@ -16,6 +16,7 @@ import (
 	"GoTodo/internal/hooks"
 	"GoTodo/internal/live"
 	"GoTodo/internal/storage"
+	"GoTodo/internal/workers"
 )
 
 // Automation limits.
@@ -259,6 +260,7 @@ func CreateAutomationRule(userID, projectID int, in AutomationRuleInput) (*stora
 		"rule_id": created.ID, "name": created.Name, "trigger": created.TriggerType,
 	})
 	live.AfterProjectChange(userID, projectID, live.TypeProjectUpdated)
+	kickTimedRule(created)
 	return created, nil
 }
 
@@ -291,6 +293,7 @@ func UpdateAutomationRule(userID, projectID, ruleID int, in AutomationRuleInput)
 		"rule_id": updated.ID, "name": updated.Name, "enabled": updated.Enabled,
 	})
 	live.AfterProjectChange(userID, projectID, live.TypeProjectUpdated)
+	kickTimedRule(updated)
 	return updated, nil
 }
 
@@ -696,12 +699,15 @@ func StartAutomation() {
 		Active: automationActive,
 		Handle: HandleAutomationEvent,
 	})
+	const name = "timed-automation"
+	workers.Register(name, 15*time.Minute)
+	run := func() error { RunTimedAutomation(); return nil }
 	go func() {
-		RunTimedAutomation()
+		workers.Run(name, run)
 		ticker := time.NewTicker(15 * time.Minute)
 		defer ticker.Stop()
 		for range ticker.C {
-			RunTimedAutomation()
+			workers.Run(name, run)
 		}
 	}()
 }
@@ -853,12 +859,38 @@ func statusNamesByID(projectID int) map[int]string {
 	return out
 }
 
+// timedAutomationMu keeps the 15-minute pass and save-time kicks from
+// running the same rule at once (both would act before either marks).
+var timedAutomationMu sync.Mutex
+
+// kickTimedRule runs a just-saved timed rule now instead of waiting for the
+// next worker pass, so existing tasks that already qualify are handled.
+func kickTimedRule(rule *storage.AutomationRule) {
+	if rule == nil || !rule.Enabled {
+		return
+	}
+	if info, ok := automationTrigger(rule.TriggerType); !ok || !info.Timed {
+		return
+	}
+	r := *rule
+	automationAsync(func() {
+		if projectArchived(r.ProjectID) {
+			return
+		}
+		timedAutomationMu.Lock()
+		defer timedAutomationMu.Unlock()
+		runTimedRule(&r)
+	})
+}
+
 // RunTimedAutomation runs every enabled timed rule once. It is safe to call
 // directly (tests, admin tools); the worker calls it every 15 minutes.
 func RunTimedAutomation() {
 	if !automationActive() {
 		return
 	}
+	timedAutomationMu.Lock()
+	defer timedAutomationMu.Unlock()
 	rules, err := storage.ListEnabledTimedAutomationRules(timedAutomationTriggerTypes())
 	if err != nil {
 		log.Printf("automation: list timed rules: %v", err)
@@ -1233,7 +1265,7 @@ func applyAutomationAction(sys int, rule *storage.AutomationRule, a AutomationAc
 		if snap.ClaimedBy == 0 {
 			return nil, nil
 		}
-		if err := UnclaimTaskForUser(ctx, sys, taskID); err != nil {
+		if err := UnclaimTaskForUser(ctx, sys, taskID, UnclaimOptions{}); err != nil {
 			return nil, err
 		}
 		return &AutomationChange{Action: a.Type, Field: "assignee", From: snap.ClaimedByName}, nil
@@ -1336,7 +1368,7 @@ func applyAutomationAction(sys int, rule *storage.AutomationRule, a AutomationAc
 				live.Push(live.Event{Type: live.TypeNotificationCreated, TaskID: taskID}, []int{snap.ClaimedBy})
 			}
 		} else {
-			notifyTaskWatchers(sys, taskID, NotificationTaskActivity, msg, body)
+			notifyTaskWatchers(sys, taskID, NotificationTaskActivity, msg, body, "")
 		}
 		return &AutomationChange{Action: a.Type, Field: a.Target, To: msg}, nil
 
@@ -1395,7 +1427,7 @@ func assignTaskAsAutomation(sys, taskID, assigneeID, prev int) error {
 	}); err == nil {
 		live.Push(live.Event{Type: live.TypeNotificationCreated, TaskID: taskID}, []int{assigneeID})
 	}
-	notifyTaskWatchers(sys, taskID, NotificationTaskActivity, "Claimed: "+taskTitleOrID(taskID), "")
+	notifyTaskWatchers(sys, taskID, NotificationTaskActivity, "Claimed: "+taskTitleOrID(taskID), "", "")
 	return nil
 }
 

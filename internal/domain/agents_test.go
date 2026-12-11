@@ -458,7 +458,7 @@ func TestAgentsGetNoNotifications(t *testing.T) {
 	f := kanbanAgentProject(t)
 	a := newTestAgent(t, f.projectID, AgentInput{})
 	task := newProjectTask(t, f.projectID, "Quiet")
-	NotifyProjectMembersTaskCommented(task, 1, f.projectID, "hello everyone")
+	NotifyProjectMembersTaskCommented(task, 1, f.projectID, "hello everyone", "")
 	if titles := notificationTitles(t, a.UserID, task); len(titles) != 0 {
 		t.Fatalf("agent got notifications: %v", titles)
 	}

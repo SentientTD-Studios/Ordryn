@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/rand"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -229,7 +230,7 @@ func ConsumeMFACode(userID int, code string, consumeRecovery bool) error {
 		if !ok {
 			return fmt.Errorf("%w: invalid authentication code", ErrValidation)
 		}
-		return storage.UpdateMFALastStep(userID, step)
+		return mfaUseErr(storage.UpdateMFALastStep(userID, step))
 	}
 
 	hashes, err := storage.ListUnusedRecoveryHashes(userID)
@@ -241,9 +242,18 @@ func ConsumeMFACode(userID int, code string, consumeRecovery bool) error {
 		return fmt.Errorf("%w: invalid authentication code", ErrValidation)
 	}
 	if consumeRecovery {
-		return storage.MarkRecoveryCodeUsed(id)
+		return mfaUseErr(storage.MarkRecoveryCodeUsed(id))
 	}
 	return nil
+}
+
+// mfaUseErr reports a code another request consumed first the same way as a
+// wrong code, so a replay race fails like any other bad code.
+func mfaUseErr(err error) error {
+	if errors.Is(err, storage.ErrMFACodeAlreadyUsed) {
+		return fmt.Errorf("%w: invalid authentication code", ErrValidation)
+	}
+	return err
 }
 
 // GetMFAStatus returns whether MFA is on and how many unused recovery codes remain.
@@ -298,6 +308,15 @@ func EnableMFA(userID int, pendingSecret, code string) ([]string, error) {
 
 // DisableMFA turns MFA off after a valid TOTP or recovery code.
 func DisableMFA(userID int, code string) error {
+	// Fail closed: if the role can't be loaded, don't let MFA be turned off on a
+	// site that might require it.
+	roleID, _, err := storage.GetUserSiteRoleID(userID)
+	if err != nil {
+		return fmt.Errorf("could not load the account's role to check the MFA policy: %w", err)
+	}
+	if storage.GetSecurityPolicy().MFARequiredForRole(roleID) {
+		return fmt.Errorf("%w: this site requires two-factor authentication for your role", ErrForbidden)
+	}
 	if err := ConsumeMFACode(userID, code, true); err != nil {
 		return err
 	}

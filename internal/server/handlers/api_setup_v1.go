@@ -101,7 +101,7 @@ func apiV1SetupComplete(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Internal server error.")
 		return
 	}
-	if err := establishSession(w, r, profile); err != nil {
+	if err := signInSession(w, r, profile, ""); err != nil {
 		fmt.Printf("APIV1Setup session: %v\n", err)
 		utils.APIJSONError(w, http.StatusInternalServerError, "session_error", "Failed to create session.")
 		return

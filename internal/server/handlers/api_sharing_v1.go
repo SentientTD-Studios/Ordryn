@@ -151,6 +151,24 @@ func handleProjectSubResource(w http.ResponseWriter, r *http.Request, sub string
 			apiV1ProjectInsights(w, r, projectID)
 			return true
 		}
+	case "status-updates":
+		if len(parts) <= 3 {
+			apiV1ProjectStatusUpdates(w, r, projectID, parts[2:])
+			return true
+		}
+	case "template":
+		if len(parts) == 2 {
+			apiV1ProjectTemplateFlag(w, r, projectID)
+			return true
+		}
+	case "timeline":
+		if len(parts) == 2 {
+			apiV1ProjectTimeline(w, r, projectID)
+			return true
+		}
+	case "forms":
+		apiV1ProjectRequestForms(w, r, projectID, parts[2:])
+		return true
 	case "status-counts":
 		if len(parts) == 2 {
 			apiV1ProjectStatusCounts(w, r, projectID)
@@ -189,6 +207,9 @@ func handleProjectSubResource(w http.ResponseWriter, r *http.Request, sub string
 		return true
 	case "automations":
 		apiV1ProjectAutomations(w, r, projectID, parts[2:])
+		return true
+	case "ceremonies":
+		apiV1ProjectCeremonies(w, r, projectID, parts[2:])
 		return true
 	case "inbound":
 		if len(parts) == 2 {
@@ -525,6 +546,10 @@ func formatProjectEventLabel(eventType string, metadata map[string]interface{}) 
 		return "Description updated"
 	case "auto_sprint_settings_updated":
 		return "Auto-sprint settings updated"
+	case "local_agents_enabled":
+		return "Local AI agents allowed"
+	case "local_agents_disabled":
+		return "Local AI agents turned off"
 	case "github_repo_linked":
 		if full := metadataString(metadata, "full_name"); full != "" {
 			return "GitHub repo linked · " + full

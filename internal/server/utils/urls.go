@@ -16,8 +16,13 @@ func RequestScheme(r *http.Request) string {
 	if r.TLS != nil {
 		return "https"
 	}
+	// Only "http" or "https" is taken from the header: the value goes straight into
+	// emailed links, so anything else ("https://evil.example/?") would let a client
+	// choose where a password-reset link points.
 	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		return strings.TrimSpace(strings.Split(proto, ",")[0])
+		if p := strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0])); p == "https" || p == "http" {
+			return p
+		}
 	}
 	return "http"
 }

@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"GoTodo/internal/config"
 	"GoTodo/internal/server/utils"
 	"GoTodo/internal/storage"
 	"context"
@@ -45,6 +44,7 @@ func CalendarFeedHandler(w http.ResponseWriter, r *http.Request) {
 		SELECT id, title, COALESCE(description, ''), CAST(due_date AS TEXT)
 		FROM tasks
 		WHERE user_id = $1 AND completed = false AND due_date IS NOT NULL AND deleted_at IS NULL
+		  AND ` + storage.TaskProjectOpenSQL("", "$1") + `
 		  AND NOT ` + storage.ArchivedTaskExistsSQL("id") + `
 		ORDER BY due_date ASC, id ASC`, userID)
 	if err != nil {
@@ -174,16 +174,7 @@ func calendarFeedURLForRequest(r *http.Request, token string) string {
 }
 
 func requestScheme(r *http.Request) string {
-	if config.Cfg.UseHTTPS {
-		return "https"
-	}
-	if r.TLS != nil {
-		return "https"
-	}
-	if proto := r.Header.Get("X-Forwarded-Proto"); proto != "" {
-		return proto
-	}
-	return "http"
+	return utils.RequestScheme(r)
 }
 
 func icsEscape(s string) string {

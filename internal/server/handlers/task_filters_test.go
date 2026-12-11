@@ -168,11 +168,11 @@ func TestFilterContextToListFiltersBacklogSprint(t *testing.T) {
 }
 
 func TestCompletedIncompleteCountsNilUserID(t *testing.T) {
-	c, inc := completedIncompleteCounts(nil, nil, nil)
+	c, inc := completedIncompleteCounts(nil, nil, nil, false, nil)
 	if c != 0 || inc != 0 {
 		t.Fatalf("expected (0, 0) for nil user, got (%d, %d)", c, inc)
 	}
-	c, inc = completedIncompleteCounts(nil, nil, nil, true)
+	c, inc = completedIncompleteCounts(nil, nil, nil, true, []int{4})
 	if c != 0 || inc != 0 {
 		t.Fatalf("expected (0, 0) for nil user with includeRemoved, got (%d, %d)", c, inc)
 	}

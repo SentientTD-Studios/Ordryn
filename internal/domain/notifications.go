@@ -56,7 +56,7 @@ func joinRequestNotificationBody(email, message string) string {
 
 // NotifyProjectMembersTaskCreated fans out in-app notifications for a new kanban task.
 // Best-effort: failures are logged and do not fail task creation.
-func NotifyProjectMembersTaskCreated(taskID, actorUserID, projectID int, taskTitle string) {
+func NotifyProjectMembersTaskCreated(taskID, actorUserID, projectID int, taskTitle, actorVia string) {
 	if projectID <= 0 || taskID <= 0 {
 		return
 	}
@@ -99,6 +99,7 @@ func NotifyProjectMembersTaskCreated(taskID, actorUserID, projectID int, taskTit
 			TaskID:      taskID,
 			Title:       title,
 			Body:        body,
+			ActorVia:    actorVia,
 		})
 	}
 	if _, err := storage.CreateUserNotificationsBulk(items); err != nil {
@@ -108,7 +109,8 @@ func NotifyProjectMembersTaskCreated(taskID, actorUserID, projectID int, taskTit
 
 // NotifyProjectMembersTaskCommented fans out in-app notifications for a new discussion post.
 // Best-effort: failures are logged and do not fail the comment write.
-func NotifyProjectMembersTaskCommented(taskID, actorUserID, projectID int, commentBody string) {
+// actorVia is "local_agent" when the author's local AI agent posted it.
+func NotifyProjectMembersTaskCommented(taskID, actorUserID, projectID int, commentBody, actorVia string) {
 	if projectID <= 0 || taskID <= 0 {
 		return
 	}
@@ -142,7 +144,7 @@ func NotifyProjectMembersTaskCommented(taskID, actorUserID, projectID int, comme
 	} else if projectName != "" {
 		mentionTitle = fmt.Sprintf("You were mentioned in %s", projectName)
 	}
-	body := commentPreview(commentBody)
+	body, image := commentPreview(commentBody)
 
 	mentioned := make(map[int]struct{})
 	for _, m := range ResolveCommentMentions(projectID, commentBody) {
@@ -180,6 +182,8 @@ func NotifyProjectMembersTaskCommented(taskID, actorUserID, projectID int, comme
 			TaskID:      taskID,
 			Title:       title,
 			Body:        body,
+			ImageURL:    image,
+			ActorVia:    actorVia,
 		})
 	}
 	if _, err := storage.CreateUserNotificationsBulk(items); err != nil {

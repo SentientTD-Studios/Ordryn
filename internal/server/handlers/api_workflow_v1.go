@@ -59,6 +59,7 @@ type apiTimeEntryJSON struct {
 	UserID    int    `json:"user_id"`
 	Minutes   int    `json:"minutes"`
 	Note      string `json:"note"`
+	SpentAt   string `json:"spent_at"`
 	CreatedAt string `json:"created_at"`
 	UserEmail string `json:"user_email,omitempty"`
 	UserName  string `json:"user_name,omitempty"`
@@ -67,6 +68,8 @@ type apiTimeEntryJSON struct {
 type apiTimeEntryCreateRequest struct {
 	Minutes int    `json:"minutes"`
 	Note    string `json:"note"`
+	// SpentAt (RFC 3339) is when the work happened; omit for now.
+	SpentAt string `json:"spent_at"`
 }
 
 func statusToAPIJSON(s storage.ProjectStatus) apiProjectStatusJSON {
@@ -100,6 +103,7 @@ func timeEntryToAPIJSON(e storage.TaskTimeEntry) apiTimeEntryJSON {
 		UserID:    e.UserID,
 		Minutes:   e.Minutes,
 		Note:      e.Note,
+		SpentAt:   e.SpentAt.UTC().Format(time.RFC3339),
 		CreatedAt: e.CreatedAt.UTC().Format(time.RFC3339),
 		UserEmail: e.UserEmail,
 		UserName:  e.UserName,
@@ -122,6 +126,7 @@ func writeWorkflowDomainError(w http.ResponseWriter, err error) {
 }
 
 func projectToAPIJSON(p *storage.ProjectWithAccess) apiProjectJSON {
+	perms := storage.RolePermissionList(p.ID, p.Role)
 	mode := p.WorkflowMode
 	if mode == "" {
 		mode = storage.WorkflowClassic
@@ -143,7 +148,7 @@ func projectToAPIJSON(p *storage.ProjectWithAccess) apiProjectJSON {
 		AutoSprintLockDaysBefore: p.AutoSprintLockDaysBefore,
 		Role:                     p.Role,
 		RoleName:                 storage.RoleDisplayName(p.ID, p.Role),
-		Permissions:              storage.RolePermissionList(p.ID, p.Role),
+		Permissions:              perms,
 		OwnerEmail:               p.OwnerEmail,
 		OwnerUserName:            p.OwnerUserName,
 		OwnerUserID:              p.OwnerUserID,
@@ -151,10 +156,13 @@ func projectToAPIJSON(p *storage.ProjectWithAccess) apiProjectJSON {
 		OrganizationName:         p.OrganizationName,
 		OrgManaged:               p.OrgManaged,
 		Slug:                     p.Slug,
+		LocalAgentsEnabled:       p.LocalAgentsEnabled,
+		LocalAgentsAllowed:       p.Role != "" && storage.LocalAgentsAllowed(p.LocalAgentsEnabled, perms),
 	}
 }
 
 func projectStorageToAPIJSON(p *storage.Project, role string) apiProjectJSON {
+	perms := storage.RolePermissionList(p.ID, role)
 	mode := p.WorkflowMode
 	if mode == "" {
 		mode = storage.WorkflowClassic
@@ -176,12 +184,14 @@ func projectStorageToAPIJSON(p *storage.Project, role string) apiProjectJSON {
 		AutoSprintLockDaysBefore: p.AutoSprintLockDaysBefore,
 		Role:                     role,
 		RoleName:                 storage.RoleDisplayName(p.ID, role),
-		Permissions:              storage.RolePermissionList(p.ID, role),
+		Permissions:              perms,
 		OwnerUserID:              p.UserID,
 		OrganizationID:           p.OrganizationID,
 		OrganizationName:         "",
 		OrgManaged:               p.OrgManaged,
 		Slug:                     p.Slug,
+		LocalAgentsEnabled:       p.LocalAgentsEnabled,
+		LocalAgentsAllowed:       role != "" && storage.LocalAgentsAllowed(p.LocalAgentsEnabled, perms),
 	}
 }
 
@@ -311,6 +321,29 @@ func handleProjectStatusesResource(w http.ResponseWriter, r *http.Request, proje
 	}
 }
 
+type apiTaskClaimRequest struct {
+	TakeOver          bool `json:"take_over"`
+	ExpectedClaimedBy *int `json:"expected_claimed_by"`
+}
+
+// writeClaimError reports who holds the task on a claim conflict so the
+// client can offer a takeover instead of silently overwriting the claim.
+func writeClaimError(w http.ResponseWriter, err error) {
+	var cc *domain.ClaimConflictError
+	if !errors.As(err, &cc) {
+		writeWorkflowDomainError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"error":           "claim_conflict",
+		"message":         cc.Message,
+		"claimed_by":      cc.ClaimedBy,
+		"claimed_by_name": cc.ClaimedByName,
+	})
+}
+
 func apiV1TaskClaim(w http.ResponseWriter, r *http.Request, taskID int) {
 	userID, ok := apiUserFromRequest(r)
 	if !ok {
@@ -319,12 +352,72 @@ func apiV1TaskClaim(w http.ResponseWriter, r *http.Request, taskID int) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		if err := domain.ClaimTaskForUser(r.Context(), userID, taskID); err != nil {
+		// The body is optional; older clients send none.
+		var req apiTaskClaimRequest
+		if r.ContentLength != 0 {
+			if err := decodeJSONBody(r, &req); err != nil && err.Error() != "empty body" {
+				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
+				return
+			}
+		}
+		opts := domain.ClaimOptions{TakeOver: req.TakeOver, ExpectedClaimedBy: req.ExpectedClaimedBy}
+		if err := domain.ClaimTaskForUser(r.Context(), userID, taskID, opts); err != nil {
+			writeClaimError(w, err)
+			return
+		}
+	case http.MethodDelete:
+		var opts domain.UnclaimOptions
+		if raw := strings.TrimSpace(r.URL.Query().Get("expected_claimed_by")); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 0 {
+				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid expected_claimed_by.")
+				return
+			}
+			opts.ExpectedClaimedBy = &v
+		}
+		if err := domain.UnclaimTaskForUser(r.Context(), userID, taskID, opts); err != nil {
+			writeClaimError(w, err)
+			return
+		}
+	default:
+		utils.APIJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed.")
+		return
+	}
+	tz := GetUserTimezoneByID(userID)
+	task, err := tasks.FetchTaskByIDForUser(taskID, userID, tz, 1)
+	if err != nil {
+		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to load task.")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(taskToAPIJSON(task))
+}
+
+type apiTaskReviewerRequest struct {
+	UserID   int    `json:"user_id"`
+	UserName string `json:"user_name"`
+}
+
+// apiV1TaskReviewer handles PUT/DELETE /api/v2/tasks/{id}/reviewer.
+func apiV1TaskReviewer(w http.ResponseWriter, r *http.Request, taskID int) {
+	userID, ok := apiUserFromRequest(r)
+	if !ok {
+		utils.APIJSONError(w, http.StatusUnauthorized, "unauthorized", "Not authenticated.")
+		return
+	}
+	switch r.Method {
+	case http.MethodPut:
+		var req apiTaskReviewerRequest
+		if err := decodeJSONBody(r, &req); err != nil {
+			utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
+			return
+		}
+		if err := domain.SetTaskReviewerForUser(r.Context(), userID, taskID, req.UserID, req.UserName); err != nil {
 			writeWorkflowDomainError(w, err)
 			return
 		}
 	case http.MethodDelete:
-		if err := domain.UnclaimTaskForUser(r.Context(), userID, taskID); err != nil {
+		if err := domain.ClearTaskReviewerForUser(r.Context(), userID, taskID); err != nil {
 			writeWorkflowDomainError(w, err)
 			return
 		}
@@ -369,7 +462,16 @@ func handleTaskTimeEntries(w http.ResponseWriter, r *http.Request, taskID int, r
 				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
 				return
 			}
-			e, err := domain.AddTimeEntryForUser(r.Context(), userID, taskID, req.Minutes, req.Note)
+			var spentAt *time.Time
+			if raw := strings.TrimSpace(req.SpentAt); raw != "" {
+				t, err := time.Parse(time.RFC3339, raw)
+				if err != nil {
+					utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "spent_at must be an RFC 3339 timestamp.")
+					return
+				}
+				spentAt = &t
+			}
+			e, err := domain.AddTimeEntryAtForUser(r.Context(), userID, taskID, req.Minutes, req.Note, spentAt)
 			if err != nil {
 				writeWorkflowDomainError(w, err)
 				return
@@ -411,6 +513,9 @@ type apiProjectSprintJSON struct {
 	IsLocked    bool    `json:"is_locked"`
 	TaskCount   int     `json:"task_count"`
 	CreatedAt   string  `json:"created_at"`
+	// Totals over the sprint's tasks; only the sprint list fills them.
+	TimeSpentMinutes int     `json:"time_spent_minutes"`
+	EstimateHours    float64 `json:"estimate_hours"`
 }
 
 type apiSprintCreateRequest struct {
@@ -462,6 +567,9 @@ func sprintToAPIJSON(s storage.ProjectSprint) apiProjectSprintJSON {
 		IsLocked:    storage.SprintIsLocked(s.LockDate, now),
 		TaskCount:   s.TaskCount,
 		CreatedAt:   s.CreatedAt.UTC().Format(time.RFC3339),
+
+		TimeSpentMinutes: s.TimeSpentMinutes,
+		EstimateHours:    s.EstimateHours,
 	}
 }
 

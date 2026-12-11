@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ type FilterContext struct {
 	DueFrom            string
 	DueTo              string
 	IncludeSubtasks    bool
+	// ExcludeProjectIDs comes from the request's key, never from the query string.
+	ExcludeProjectIDs []int
 }
 
 func firstNonEmpty(values ...string) string {
@@ -198,6 +201,7 @@ func (fc FilterContext) ToListFilters() tasks.ListFilters {
 		IncludeSubtasks:    fc.IncludeSubtasks,
 		DueFrom:            fc.DueFrom,
 		DueTo:              fc.DueTo,
+		ExcludeProjectIDs:  fc.ExcludeProjectIDs,
 	}
 	if sid := parseSprintFilter(fc.Sprint); sid != nil {
 		lf.SprintFilter = sid
@@ -276,12 +280,13 @@ func fetchTasksForFilters(page, pageSize int, fc FilterContext, userID *int, tim
 	return tasks.ReturnPaginationForUserWithFilters(page, pageSize, userID, timezone, filters)
 }
 
-func completedIncompleteCounts(userID *int, projectFilter *int, sprintFilter *int, includeRemoved ...bool) (int, int) {
+// completedIncompleteCounts counts the caller's done and open tasks, leaving out
+// tasks in excludeProjects.
+func completedIncompleteCounts(userID *int, projectFilter *int, sprintFilter *int, incRemoved bool, excludeProjects []int) (int, int) {
 	if userID == nil {
 		return 0, 0
 	}
-	incRemoved := len(includeRemoved) > 0 && includeRemoved[0]
-	if !incRemoved && projectFilter == nil && sprintFilter == nil {
+	if !incRemoved && projectFilter == nil && sprintFilter == nil && len(excludeProjects) == 0 {
 		return utils.GetCompletedTasksCount(userID), utils.GetIncompleteTasksCount(userID)
 	}
 
@@ -302,6 +307,11 @@ func completedIncompleteCounts(userID *int, projectFilter *int, sprintFilter *in
 		}
 	}
 
+	if len(excludeProjects) > 0 {
+		args = append(args, excludeProjects)
+		filterCond += fmt.Sprintf(" AND (project_id IS NULL OR NOT (project_id = ANY($%d)))", len(args))
+	}
+
 	if sprintFilter != nil {
 		if *sprintFilter > 0 {
 			args = append(args, *sprintFilter)
@@ -317,10 +327,10 @@ func completedIncompleteCounts(userID *int, projectFilter *int, sprintFilter *in
 	if !incRemoved {
 		notArchived = " AND NOT " + storage.ArchivedTaskExistsSQL("id")
 	}
-	if err := pool.QueryRow(context.Background(), "SELECT COUNT(*) FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND completed = true"+filterCond+notArchived, args...).Scan(&completedCount); err != nil {
+	if err := pool.QueryRow(context.Background(), "SELECT COUNT(*) FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND "+storage.TaskProjectOpenSQL("", "$1")+" AND completed = true"+filterCond+notArchived, args...).Scan(&completedCount); err != nil {
 		completedCount = 0
 	}
-	if err := pool.QueryRow(context.Background(), "SELECT COUNT(*) FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND (completed IS NULL OR completed = false)"+filterCond+notArchived, args...).Scan(&incompleteCount); err != nil {
+	if err := pool.QueryRow(context.Background(), "SELECT COUNT(*) FROM tasks WHERE user_id = $1 AND deleted_at IS NULL AND "+storage.TaskProjectOpenSQL("", "$1")+" AND (completed IS NULL OR completed = false)"+filterCond+notArchived, args...).Scan(&incompleteCount); err != nil {
 		incompleteCount = 0
 	}
 	return completedCount, incompleteCount
@@ -354,4 +364,19 @@ func applyMultiTagFilter(lf *tasks.ListFilters, tags []string) {
 		}
 		lf.TagNamesIn = append(lf.TagNamesIn, t)
 	}
+}
+
+// withoutProjects drops the projects in ids, such as ones that keep a local AI
+// agent's requests out.
+func withoutProjects(projects []storage.ProjectWithAccess, ids []int) []storage.ProjectWithAccess {
+	if len(ids) == 0 {
+		return projects
+	}
+	out := make([]storage.ProjectWithAccess, 0, len(projects))
+	for _, p := range projects {
+		if !slices.Contains(ids, p.ID) {
+			out = append(out, p)
+		}
+	}
+	return out
 }

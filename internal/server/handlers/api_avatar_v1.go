@@ -42,6 +42,8 @@ func apiV1PostMeAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	max := imagehost.ClampMaxBytes(cfg.MaxBytes)
+	limitBody(w, r, max+multipartOverheadBytes)
+	defer removeMultipartFiles(r)
 	if err := r.ParseMultipartForm(max + 64*1024); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid form or file too large.")
 		return

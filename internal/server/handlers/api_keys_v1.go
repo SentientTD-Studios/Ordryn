@@ -25,8 +25,11 @@ type apiKeyJSON struct {
 	Scopes      []string `json:"scopes"`
 	ProjectID   *int     `json:"project_id"`
 	ProjectName string   `json:"project_name,omitempty"`
-	ExpiresAt   *string  `json:"expires_at"`
-	Expired     bool     `json:"expired"`
+	// ProjectBlocked is true when the key's project no longer lets your local
+	// agent in, so the key is refused until it does.
+	ProjectBlocked bool    `json:"project_blocked,omitempty"`
+	ExpiresAt      *string `json:"expires_at"`
+	Expired        bool    `json:"expired"`
 }
 
 type apiKeyNameRequest struct {
@@ -109,8 +112,8 @@ func apiV1ListAPIKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func apiV1CreateAPIKey(w http.ResponseWriter, r *http.Request) {
-	if !utils.RedisAvailable() {
-		utils.APIJSONError(w, http.StatusServiceUnavailable, "api_unavailable", "Redis is required for the REST API.")
+	if !utils.StateStoreAvailable() {
+		utils.APIJSONError(w, http.StatusServiceUnavailable, "api_unavailable", "A state store (Redis or Postgres) is required for the REST API.")
 		return
 	}
 	userID, ok := utils.GetAPIUserID(r)
@@ -251,6 +254,9 @@ func apiKeyToJSON(k storage.APIKey) apiKeyJSON {
 		}
 		out.ProjectID = k.LimitProjectID
 		out.ProjectName = k.LimitProjectName
+		if k.LimitProjectID != nil {
+			out.ProjectBlocked = !storage.LocalAgentProjectAllowed(*k.LimitProjectID, k.UserID)
+		}
 	}
 	if k.LastUsedAt != nil {
 		s := k.LastUsedAt.Format("2006-01-02T15:04:05Z07:00")

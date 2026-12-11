@@ -3,6 +3,7 @@ package utils
 import (
 	"GoTodo/internal/sessionstore"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
 )
@@ -44,7 +45,7 @@ func ValidateCSRF(r *http.Request) bool {
 	if got == "" {
 		got = r.Header.Get("X-CSRF-Token")
 	}
-	return got != "" && got == expected
+	return got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
 }
 
 // RequireCSRF wraps POST handlers that need CSRF protection.

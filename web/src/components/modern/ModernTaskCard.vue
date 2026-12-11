@@ -4,6 +4,7 @@ import type { Task } from '@/api/types'
 import TaskFieldBadges from '@/components/TaskFieldBadges.vue'
 import type { ViewDensity } from '@/composables/useViewDensity'
 import { hasImageMarkdown, previewWithoutImages } from '@/utils/taskCommentBody'
+import { formatHours, refinementLabel } from '@/utils/estimates'
 
 const props = withDefaults(
   defineProps<{
@@ -32,7 +33,7 @@ const emit = defineEmits<{
   'toggle-select': [checked: boolean]
   'toggle-complete': []
   'toggle-expand': []
-  'patch-task': [payload: { id: number; title?: string; description?: string }]
+  'patch-task': [payload: { id: number; title?: string; description?: string; baseVersion?: number }]
   'add-subtask': []
   edit: []
 }>()
@@ -49,6 +50,8 @@ const childProgress = () => {
 
 // Inline editing. Clicking the title opens task details; renaming in place goes
 // through the explicit "Rename" action so the two don't fight over one click.
+// The task version when editing started: a live reload mid-edit must not hide a conflict.
+const editBaseVersion = ref<number | undefined>(undefined)
 const isEditingTitle = ref(false)
 const titleVal = ref('')
 const titleInput = ref<HTMLInputElement | null>(null)
@@ -56,6 +59,7 @@ const titleInput = ref<HTMLInputElement | null>(null)
 async function startEditTitle() {
   if (!props.canWrite) return
   titleVal.value = props.task.title
+  editBaseVersion.value = props.task.version
   isEditingTitle.value = true
   await nextTick()
   titleInput.value?.focus()
@@ -67,7 +71,7 @@ function saveTitle() {
   isEditingTitle.value = false
   const trimmed = titleVal.value.trim()
   if (trimmed && trimmed !== props.task.title) {
-    emit('patch-task', { id: props.task.id, title: trimmed })
+    emit('patch-task', { id: props.task.id, title: trimmed, baseVersion: editBaseVersion.value })
   }
 }
 
@@ -81,6 +85,7 @@ const descVal = ref('')
 function startEditDesc() {
   if (!props.canWrite) return
   descVal.value = props.task.description || ''
+  editBaseVersion.value = props.task.version
   isEditingDesc.value = true
 }
 
@@ -89,7 +94,7 @@ function saveDesc() {
   isEditingDesc.value = false
   const trimmed = descVal.value.trim()
   if (trimmed !== (props.task.description || '')) {
-    emit('patch-task', { id: props.task.id, description: trimmed })
+    emit('patch-task', { id: props.task.id, description: trimmed, baseVersion: editBaseVersion.value })
   }
 }
 
@@ -335,14 +340,23 @@ function formatMinutes(total: number) {
 
         <!-- Kanban estimate / time logged -->
         <span
-          v-if="isKanbanTask() && task.estimate_points != null"
+          v-if="isKanbanTask() && task.estimate_hours != null"
           class="badge text-bg-light text-muted border text-nowrap"
           title="Estimate"
         >
-          {{ task.estimate_points }} pts
+          {{ formatHours(task.estimate_hours) }}
         </span>
         <span
-          v-if="isKanbanTask() && (task.time_spent_minutes ?? 0) > 0"
+          v-if="isKanbanTask() && task.refinement"
+          class="badge text-nowrap refinement-badge"
+          :class="`refinement-badge--${task.refinement}`"
+          :title="refinementLabel(task.refinement)"
+        >
+          <i class="bi" :class="task.refinement === 'refined' ? 'bi-check2-circle' : 'bi-chat-square-dots'" aria-hidden="true" />
+          <span v-if="density !== 'dense'" class="ms-1">{{ refinementLabel(task.refinement) }}</span>
+        </span>
+        <span
+          v-if="(task.time_spent_minutes ?? 0) > 0"
           class="d-flex align-items-center gap-1 text-muted small text-nowrap"
           title="Time logged"
         >
@@ -408,14 +422,23 @@ function formatMinutes(total: number) {
           <span v-if="task.blocked_by_open" class="text-warning small text-nowrap" :title="`Blocked by ${task.blocked_by_open} open task(s)`" :aria-label="`Blocked by ${task.blocked_by_open} open task(s)`"><i class="bi bi-lock-fill" /></span>
         <span v-if="task.recurrence" class="text-muted small text-nowrap" :title="task.recurrence.summary" :aria-label="`Repeats: ${task.recurrence.summary}`"><i class="bi bi-arrow-repeat" /></span>
           <span
-            v-if="isKanbanTask() && task.estimate_points != null"
+            v-if="isKanbanTask() && task.estimate_hours != null"
             class="badge text-bg-light text-muted border"
             title="Estimate"
           >
-            {{ task.estimate_points }} pts
+            {{ formatHours(task.estimate_hours) }}
           </span>
           <span
-            v-if="isKanbanTask() && (task.time_spent_minutes ?? 0) > 0"
+            v-if="isKanbanTask() && task.refinement"
+            class="badge refinement-badge"
+            :class="`refinement-badge--${task.refinement}`"
+            :title="refinementLabel(task.refinement)"
+          >
+            <i class="bi" :class="task.refinement === 'refined' ? 'bi-check2-circle' : 'bi-chat-square-dots'" aria-hidden="true" />
+            <span class="ms-1">{{ refinementLabel(task.refinement) }}</span>
+          </span>
+          <span
+            v-if="(task.time_spent_minutes ?? 0) > 0"
             class="text-muted small text-nowrap"
             title="Time logged"
           >

@@ -126,6 +126,7 @@ func apiV1ProjectInbound(w http.ResponseWriter, r *http.Request, projectID int) 
 			AllowComment *bool `json:"allow_comment"`
 			RotateSecret *bool `json:"rotate_secret"`
 		}
+		limitBody(w, r, maxJSONBodyBytes)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON.")
 			return

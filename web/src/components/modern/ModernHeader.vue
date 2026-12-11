@@ -10,6 +10,8 @@ import { useTheme } from '@/composables/useTheme'
 import { useToast } from '@/composables/useToast'
 import { usePageActivity } from '@/composables/usePageActivity'
 import { projectRoute } from '@/utils/projectRoute'
+import { actorWithVia } from '@/utils/actorVia'
+import HeaderSearch from './HeaderSearch.vue'
 
 const emit = defineEmits<{
   'toggle-mobile-nav': []
@@ -189,8 +191,23 @@ async function onLogout() {
         </nav>
       </div>
 
+      <!-- Site search: live title/id results as you type; Enter searches everything (press / anywhere to focus it) -->
+      <div v-if="isAuthenticated" class="d-none d-md-block flex-grow-1 ordryn-header-search">
+        <HeaderSearch />
+      </div>
+
       <!-- Right Actions: Multi-Theme Dropdown & Auth Controls -->
       <div class="d-flex align-items-center gap-1 gap-sm-2 flex-shrink-0">
+        <RouterLink
+          v-if="isAuthenticated"
+          :to="{ name: 'search' }"
+          class="btn btn-sm border-0 shadow-none d-md-none"
+          style="background: var(--ordryn-muted-bg); color: var(--ordryn-text);"
+          aria-label="Search"
+          title="Search"
+        >
+          <i class="bi bi-search" />
+        </RouterLink>
         <!-- Theme Picker Dropdown -->
         <div class="dropdown">
           <button
@@ -265,7 +282,15 @@ async function onLogout() {
                 >
                   <div class="fw-semibold small">{{ n.title }}</div>
                   <div class="small text-muted">{{ n.body }}</div>
-                  <div v-if="n.actor_name" class="small text-muted mt-1">{{ n.actor_name }}</div>
+                  <img
+                    v-if="n.image_url"
+                    :src="n.image_url"
+                    alt=""
+                    class="notif-image mt-1"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <div v-if="n.actor_name" class="small text-muted mt-1">{{ actorWithVia(n.actor_name, n.actor_via) }}</div>
                 </button>
               </div>
             </div>
@@ -305,6 +330,10 @@ async function onLogout() {
   z-index: 1050;
   padding-top: max(0.5rem, env(safe-area-inset-top));
 }
+.ordryn-header-search {
+  max-width: 26rem;
+  min-width: 10rem;
+}
 .ordryn-header-menu-btn {
   color: var(--ordryn-text);
   font-size: 1.5rem;
@@ -336,6 +365,13 @@ async function onLogout() {
   white-space: normal;
   border-bottom: 1px solid color-mix(in srgb, var(--ordryn-muted) 18%, transparent);
   padding: 0.65rem 1rem;
+}
+.notif-image {
+  display: block;
+  max-width: 100%;
+  max-height: 6rem;
+  border-radius: 0.25rem;
+  object-fit: cover;
 }
 .notif-unread {
   background: color-mix(in srgb, var(--ordryn-accent) 10%, transparent);

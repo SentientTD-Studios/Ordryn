@@ -8,7 +8,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"GoTodo/internal/actorctx"
 	"GoTodo/internal/live"
+	"GoTodo/internal/mdimage"
 	"GoTodo/internal/storage"
 )
 
@@ -113,6 +115,14 @@ func ResolveCommentMentions(projectID int, body string) []storage.ProjectMember 
 		seen[m.UserID] = struct{}{}
 		out = append(out, m)
 	}
+	// @team handles add the team's members on the project.
+	for _, m := range teamMentionMembers(projectID, wanted, members) {
+		if _, ok := seen[m.UserID]; ok {
+			continue
+		}
+		seen[m.UserID] = struct{}{}
+		out = append(out, m)
+	}
 	return out
 }
 
@@ -172,12 +182,14 @@ func ListCommentsForUser(ctx context.Context, userID, taskID int) ([]storage.Tas
 	}
 	attachCommentLinks(taskID, projectID, userID, comments)
 	attachCommentRoles(projectID, comments)
+	if err := storage.AttachCommentExtras(comments, userID); err != nil {
+		return nil, err
+	}
 	return comments, nil
 }
 
 // AddCommentForUser posts a discussion message. Any project member (including viewers) may post.
 func AddCommentForUser(ctx context.Context, userID, taskID int, body string) (*storage.TaskComment, error) {
-	_ = ctx
 	projectID, err := requireProjectTaskAccess(taskID, userID)
 	if err != nil {
 		return nil, err
@@ -186,17 +198,18 @@ func AddCommentForUser(ctx context.Context, userID, taskID int, body string) (*s
 	if err != nil {
 		return nil, err
 	}
-	comment, err := storage.CreateTaskComment(taskID, userID, body)
+	via, viaKeyID := actorctx.Via(ctx)
+	comment, err := storage.CreateTaskCommentVia(taskID, userID, body, via, viaKeyID)
 	if err != nil {
 		return nil, err
 	}
 	comment.Links = ResolveCommentTaskLinks(taskID, projectID, userID, comment.Body)
 	attachCommentRole(projectID, comment)
-	NotifyProjectMembersTaskCommented(taskID, userID, projectID, body)
+	NotifyProjectMembersTaskCommented(taskID, userID, projectID, body, via)
 	autoWatchTask(userID, taskID)
-	live.AfterTaskChangeMeta(userID, taskID, live.TypeTaskCommented, &live.TaskHookMeta{Comment: body})
+	live.AfterTaskChangeMeta(userID, taskID, live.TypeTaskCommented, viaHookMeta(ctx, &live.TaskHookMeta{Comment: body}))
 	if meta := mentionHookMeta(projectID, userID, body); meta != nil {
-		live.DispatchHook(userID, taskID, live.TypeTaskMentioned, meta)
+		live.DispatchHook(userID, taskID, live.TypeTaskMentioned, viaHookMeta(ctx, meta))
 	}
 	return comment, nil
 }
@@ -464,13 +477,24 @@ func RestoreCommentRevisionForAdmin(ctx context.Context, userID, revisionID int)
 	return updated, nil
 }
 
-func commentPreview(body string) string {
-	body = strings.TrimSpace(body)
-	if body == "" {
-		return "New comment"
+// commentPreview returns a short plain-text preview of a comment and the URL of
+// its first image ("" when none). Image markdown is pulled out so notifications
+// never show raw `![alt](url)` syntax or a URL cut off part-way.
+func commentPreview(body string) (string, string) {
+	text, images := mdimage.Split(strings.TrimSpace(body))
+	image := ""
+	if len(images) > 0 {
+		image = images[0]
 	}
-	if len(body) <= maxCommentPreview {
-		return body
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		if image != "" {
+			return mdimage.Placeholder(len(images)), image
+		}
+		return "New comment", ""
 	}
-	return body[:maxCommentPreview-3] + "..."
+	if r := []rune(text); len(r) > maxCommentPreview {
+		text = strings.TrimSpace(string(r[:maxCommentPreview-1])) + "…"
+	}
+	return text, image
 }

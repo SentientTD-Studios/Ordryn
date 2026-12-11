@@ -86,12 +86,20 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "projects: %v\n", err)
 		os.Exit(1)
 	}
+	if err := storage.MigrateProjectsAddLocalAgents(); err != nil {
+		fmt.Fprintf(os.Stderr, "projects local agents: %v\n", err)
+		os.Exit(1)
+	}
 	if err := storage.MigrateProjectsAddAutoSprintSettings(); err != nil {
 		fmt.Fprintf(os.Stderr, "auto sprint settings: %v\n", err)
 		os.Exit(1)
 	}
 	if err := storage.MigrateProjectsAddArchived(); err != nil {
 		fmt.Fprintf(os.Stderr, "projects archived: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateProjectsAddIsTemplate(); err != nil {
+		fmt.Fprintf(os.Stderr, "projects is_template: %v\n", err)
 		os.Exit(1)
 	}
 	if err := storage.MigrateProjectsAddWorkflowMode(); err != nil {
@@ -186,6 +194,30 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "claimed_by: %v\n", err)
 		os.Exit(1)
 	}
+	if err := storage.MigrateUsersAddOnboarding(); err != nil {
+		fmt.Fprintf(os.Stderr, "onboarding: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.CreateRequestFormTables(); err != nil {
+		fmt.Fprintf(os.Stderr, "request_forms: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.CreateTaskSnoozesTable(); err != nil {
+		fmt.Fprintf(os.Stderr, "task_snoozes: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateTasksAddStartDate(); err != nil {
+		fmt.Fprintf(os.Stderr, "start_date: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateTasksAddReviewer(); err != nil {
+		fmt.Fprintf(os.Stderr, "reviewer_id: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.CreatePasskeyTables(); err != nil {
+		fmt.Fprintf(os.Stderr, "passkeys: %v\n", err)
+		os.Exit(1)
+	}
 	if err := storage.CreateProjectSprintsTable(); err != nil {
 		fmt.Fprintf(os.Stderr, "sprints: %v\n", err)
 		os.Exit(1)
@@ -238,6 +270,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "task comments: %v\n", err)
 		os.Exit(1)
 	}
+	if err := storage.MigrateCommentReactions(); err != nil {
+		fmt.Fprintf(os.Stderr, "comment reactions: %v\n", err)
+		os.Exit(1)
+	}
 	if err := storage.CreateTaskEventsTable(); err != nil {
 		fmt.Fprintf(os.Stderr, "task events: %v\n", err)
 		os.Exit(1)
@@ -268,6 +304,10 @@ func TestMain(m *testing.M) {
 	}
 	if err := storage.CreateAdminEventsTable(); err != nil {
 		fmt.Fprintf(os.Stderr, "admin events: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.CreateChatServersTables(); err != nil {
+		fmt.Fprintf(os.Stderr, "chat servers: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -329,8 +369,16 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "roles: %v\n", err)
 		os.Exit(1)
 	}
+	if err := storage.MigrateGuests(); err != nil {
+		fmt.Fprintf(os.Stderr, "guests: %v\n", err)
+		os.Exit(1)
+	}
 	if err := storage.CreateAPIKeysTable(); err != nil {
 		fmt.Fprintf(os.Stderr, "api keys: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateLocalAgentAttribution(); err != nil {
+		fmt.Fprintf(os.Stderr, "local agent attribution: %v\n", err)
 		os.Exit(1)
 	}
 	if err := storage.MigrateUsersAddIsBanned(); err != nil {
@@ -352,6 +400,14 @@ func TestMain(m *testing.M) {
 	}
 	if err := storage.MigrateGrantSiteCreatePermissions(); err != nil {
 		fmt.Fprintf(os.Stderr, "site create permissions: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateGrantAgentPermissions(); err != nil {
+		fmt.Fprintf(os.Stderr, "agent permissions: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateGrantLocalAgentsUse(); err != nil {
+		fmt.Fprintf(os.Stderr, "local agents permission: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -400,6 +456,26 @@ func TestMain(m *testing.M) {
 	}
 	if err := storage.MigrateRolesAddDisplayName(); err != nil {
 		fmt.Fprintf(os.Stderr, "roles display_name: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.CreateCeremonyTables(); err != nil {
+		fmt.Fprintf(os.Stderr, "ceremony tables: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.CreateCeremonyItemTables(); err != nil {
+		fmt.Fprintf(os.Stderr, "ceremony item tables: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateTasksAddEstimateHours(); err != nil {
+		fmt.Fprintf(os.Stderr, "estimate hours: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.CreateTimeBlockTables(); err != nil {
+		fmt.Fprintf(os.Stderr, "time blocks: %v\n", err)
+		os.Exit(1)
+	}
+	if err := storage.MigrateTasksAddVersion(); err != nil {
+		fmt.Fprintf(os.Stderr, "task version: %v\n", err)
 		os.Exit(1)
 	}
 	code := m.Run()
@@ -747,7 +823,7 @@ func TestReorderSkipsEventForKanbanColumn(t *testing.T) {
 	}
 
 	statusFilter := todoID
-	if err := ReorderTasks(ctx, 1, []int{id2, id1}, &pid, nil, &statusFilter); err != nil {
+	if err := ReorderTasks(ctx, 1, []int{id2, id1}, &pid, nil, &statusFilter, nil); err != nil {
 		t.Fatalf("kanban reorder: %v", err)
 	}
 	if n := len(eventsOfType(t, id1, 1, "reordered")); n != 0 {
@@ -790,7 +866,7 @@ func TestReorderMovesTaskIntoKanbanColumn(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 
-	if err := ReorderTasks(ctx, 1, []int{taskID}, &pid, nil, &doneID); err != nil {
+	if err := ReorderTasks(ctx, 1, []int{taskID}, &pid, nil, &doneID, nil); err != nil {
 		t.Fatalf("move via reorder: %v", err)
 	}
 
@@ -819,7 +895,7 @@ func TestReorderMovesTaskIntoKanbanColumn(t *testing.T) {
 		t.Fatalf("completed events=%d want 1", n)
 	}
 
-	if err := ReorderTasks(ctx, 1, []int{taskID}, &pid, nil, &todoID); err != nil {
+	if err := ReorderTasks(ctx, 1, []int{taskID}, &pid, nil, &todoID, nil); err != nil {
 		t.Fatalf("move back: %v", err)
 	}
 	if err := pool.QueryRow(ctx,
@@ -832,6 +908,69 @@ func TestReorderMovesTaskIntoKanbanColumn(t *testing.T) {
 	}
 	if completed {
 		t.Fatal("expected completed=false after move to To Do")
+	}
+}
+
+// A second device that still shows the card in its old column must not be
+// able to repeat (or undo) a move that already happened.
+func TestKanbanReorderGuardRefusesStaleBoard(t *testing.T) {
+	ctx := context.Background()
+	proj, err := CreateProject(ctx, 1, "Stale Board", "")
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if _, err := SetProjectWorkflowMode(ctx, 1, proj.ID, storage.WorkflowKanban); err != nil {
+		t.Fatalf("enable kanban: %v", err)
+	}
+	statuses, err := ListProjectStatusesForUser(ctx, 1, proj.ID)
+	if err != nil {
+		t.Fatalf("list statuses: %v", err)
+	}
+	var todoID, doneID int
+	for _, s := range statuses {
+		switch s.Name {
+		case "To Do":
+			todoID = s.ID
+		case "Done":
+			doneID = s.ID
+		}
+	}
+	pid := proj.ID
+	taskID, err := CreateTask(ctx, 1, CreateTaskInput{Title: "Card", ProjectID: &pid})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	// Device A moves To Do -> Done.
+	if err := ReorderTasks(ctx, 1, []int{taskID}, &pid, nil, &doneID,
+		&ReorderGuard{MovedTaskID: taskID, FromStatusID: todoID}); err != nil {
+		t.Fatalf("first move: %v", err)
+	}
+	// Device B, still showing To Do, makes the same move.
+	err = ReorderTasks(ctx, 1, []int{taskID}, &pid, nil, &doneID,
+		&ReorderGuard{MovedTaskID: taskID, FromStatusID: todoID})
+	if !errors.Is(err, ErrStaleBoard) {
+		t.Fatalf("repeat move: err=%v want ErrStaleBoard", err)
+	}
+	if n := len(eventsOfType(t, taskID, 1, "status_changed")); n != 1 {
+		t.Fatalf("status_changed events=%d want 1", n)
+	}
+
+	// A destination column that holds a card the board doesn't know moved
+	// there is stale too.
+	otherID, err := CreateTask(ctx, 1, CreateTaskInput{Title: "Other", ProjectID: &pid})
+	if err != nil {
+		t.Fatalf("create other: %v", err)
+	}
+	err = ReorderTasks(ctx, 1, []int{taskID, otherID}, &pid, nil, &todoID,
+		&ReorderGuard{MovedTaskID: taskID, FromStatusID: doneID})
+	if err != nil {
+		t.Fatalf("matching board should move: %v", err)
+	}
+	err = ReorderTasks(ctx, 1, []int{otherID, taskID}, &pid, nil, &doneID,
+		&ReorderGuard{MovedTaskID: taskID, FromStatusID: todoID})
+	if !errors.Is(err, ErrStaleBoard) {
+		t.Fatalf("stale destination: err=%v want ErrStaleBoard", err)
 	}
 }
 
@@ -869,7 +1008,7 @@ func TestSubtaskKanbanColumnMoveUsesUpdateNotReorder(t *testing.T) {
 		t.Fatalf("create child: %v", err)
 	}
 
-	if err := ReorderTasks(ctx, 1, []int{childID}, &pid, nil, &doneID); err == nil {
+	if err := ReorderTasks(ctx, 1, []int{childID}, &pid, nil, &doneID, nil); err == nil {
 		t.Fatal("expected reorder of subtask to fail")
 	} else if !errors.Is(err, ErrValidation) {
 		t.Fatalf("reorder subtask: err=%v want validation", err)
@@ -916,7 +1055,7 @@ func TestReorderLogsEventWithoutStatusFilter(t *testing.T) {
 		t.Fatalf("create Two: %v", err)
 	}
 
-	if err := ReorderTasks(ctx, 1, []int{id2, id1}, &pid, nil, nil); err != nil {
+	if err := ReorderTasks(ctx, 1, []int{id2, id1}, &pid, nil, nil, nil); err != nil {
 		t.Fatalf("list reorder: %v", err)
 	}
 	if n := len(eventsOfType(t, id2, 1, "reordered")); n != 1 {

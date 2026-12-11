@@ -64,6 +64,7 @@ func TestMain(m *testing.M) {
 			auto_create_next_sprint BOOLEAN NOT NULL DEFAULT FALSE,
 			auto_sprint_length_days INTEGER,
 			auto_sprint_lock_days_before INTEGER,
+			local_agents_enabled BOOLEAN NOT NULL DEFAULT TRUE,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
@@ -134,11 +135,16 @@ func TestMain(m *testing.M) {
 			due_date DATE,
 			status_id INTEGER,
 			estimate_points INTEGER,
+			estimate_hours DOUBLE PRECISION,
+			refinement_state VARCHAR(20),
 			claimed_by INTEGER,
+			reviewer_id INTEGER,
+			start_date DATE,
 			sprint_id INTEGER,
 			deleted_at TIMESTAMPTZ,
 			deleted_by INTEGER,
-			delete_batch TEXT
+			delete_batch TEXT,
+			version INTEGER NOT NULL DEFAULT 1
 		);
 		CREATE TABLE task_tags (
 			task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -997,4 +1003,84 @@ func TestMultiValueAndDateRangeFilters(t *testing.T) {
 	expect("due today through tomorrow", titles(tasks.ListFilters{DueFrom: day(0), DueTo: day(1)}), "Favorite task", "Open task")
 	expect("due from yesterday", titles(tasks.ListFilters{DueFrom: day(-1)}), "Favorite task", "Open task", "Done task")
 	expect("due through yesterday", titles(tasks.ListFilters{DueTo: day(-1)}), "Done task")
+}
+
+func TestExcludeProjectIDsLeavesOutThoseProjects(t *testing.T) {
+	pool, err := storage.OpenDatabase()
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer storage.CloseDatabase(pool)
+
+	ctx := context.Background()
+	const keptID, droppedID = 91, 92
+	for _, pid := range []int{keptID, droppedID} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO projects (id, user_id, name) VALUES ($1, 1, $2)`, pid, fmt.Sprintf("Exclude %d", pid)); err != nil {
+			t.Fatalf("insert project: %v", err)
+		}
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO project_members (project_id, user_id, role) VALUES ($1, 1, 'owner')`, pid); err != nil {
+			t.Fatalf("insert member: %v", err)
+		}
+	}
+	insert := func(title string, projectID *int, parentID *int) int {
+		t.Helper()
+		var id int
+		if err := pool.QueryRow(ctx,
+			`INSERT INTO tasks (title, description, user_id, project_id, parent_id) VALUES ($1, '', 1, $2, $3) RETURNING id`,
+			title, projectID, parentID).Scan(&id); err != nil {
+			t.Fatalf("insert %q: %v", title, err)
+		}
+		return id
+	}
+	kept, dropped := keptID, droppedID
+	keptTask := insert("Exclude kept", &kept, nil)
+	droppedTask := insert("Exclude dropped", &dropped, nil)
+	droppedChild := insert("Exclude dropped child", &dropped, &droppedTask)
+	personal := insert("Exclude personal", nil, nil)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, "DELETE FROM tasks WHERE id = ANY($1)", []int{keptTask, droppedTask, droppedChild, personal})
+		_, _ = pool.Exec(ctx, "DELETE FROM project_members WHERE project_id = ANY($1)", []int{keptID, droppedID})
+		_, _ = pool.Exec(ctx, "DELETE FROM projects WHERE id = ANY($1)", []int{keptID, droppedID})
+	})
+
+	userID := 1
+	filters := tasks.ListFilters{ExcludeProjectIDs: []int{droppedID}, IncludeSubtasks: true}
+	check := func(label string, list []tasks.Task) {
+		t.Helper()
+		got := map[int]bool{}
+		for _, task := range list {
+			got[task.ID] = true
+			for _, c := range task.Children {
+				got[c.ID] = true
+			}
+		}
+		if !got[keptTask] || !got[personal] || got[droppedTask] || got[droppedChild] {
+			t.Fatalf("%s: want kept and personal tasks only, got %v", label, titles(list))
+		}
+	}
+
+	list, _, err := tasks.ReturnPaginationForUserWithFilters(1, 100, &userID, "UTC", filters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("list", list)
+
+	searched, _, err := tasks.SearchTasksForUserWithFilters(1, 100, "Exclude", &userID, "UTC", filters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("search", searched)
+
+	// A project filter naming an excluded project finds nothing.
+	pid := droppedID
+	none, total, err := tasks.ReturnPaginationForUserWithFilters(1, 100, &userID, "UTC",
+		tasks.ListFilters{ProjectFilter: &pid, ExcludeProjectIDs: []int{droppedID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(none) != 0 || total != 0 {
+		t.Fatalf("excluded project filter: got %v total=%d", titles(none), total)
+	}
 }

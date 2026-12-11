@@ -199,6 +199,7 @@ type PendingNotificationEmail struct {
 	TaskID         int
 	ProjectName    string
 	ActorName      string
+	ActorVia       string
 	CreatedAt      time.Time
 
 	UserID        int
@@ -224,7 +225,8 @@ func ListPendingNotificationEmails(mode string, minAge, maxAge time.Duration, li
 
 	rows, err := pool.Query(context.Background(), `
 		SELECT n.id, n.type, n.title, n.body, COALESCE(n.task_id, 0),
-			COALESCE(pr.name, ''), COALESCE(NULLIF(au.full_name, ''), NULLIF(au.user_name, ''), au.email, ''), n.created_at,
+			COALESCE(pr.name, ''), COALESCE(NULLIF(au.full_name, ''), NULLIF(au.user_name, ''), au.email, ''),
+			COALESCE(n.actor_via, ''), n.created_at,
 			u.id, u.email, COALESCE(u.user_name, ''), COALESCE(NULLIF(u.timezone, ''), 'UTC'),
 			p.digest_hour, p.last_instant_at, p.last_digest_at
 		FROM user_notifications n
@@ -254,7 +256,7 @@ func ListPendingNotificationEmails(mode string, minAge, maxAge time.Duration, li
 	for rows.Next() {
 		var r PendingNotificationEmail
 		if err := rows.Scan(&r.NotificationID, &r.Type, &r.Title, &r.Body, &r.TaskID,
-			&r.ProjectName, &r.ActorName, &r.CreatedAt,
+			&r.ProjectName, &r.ActorName, &r.ActorVia, &r.CreatedAt,
 			&r.UserID, &r.Email, &r.UserName, &r.Timezone,
 			&r.DigestHour, &r.LastInstantAt, &r.LastDigestAt); err != nil {
 			return nil, err

@@ -124,6 +124,12 @@ func APIV1VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "id, token and password are required.")
 		return
 	}
+	// The account isn't known until the link checks out, so wrong passwords are
+	// counted against the link (and the client IP), with the login limits.
+	limitKey := "verify-email:" + id
+	if !loginGateAllows(w, r, limitKey) {
+		return
+	}
 	userID, err := storage.VerifyEmailWithToken(id, token, func(hash string) bool {
 		return bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)) == nil
 	})
@@ -133,6 +139,7 @@ func APIV1VerifyEmail(w http.ResponseWriter, r *http.Request) {
 			utils.APIJSONError(w, http.StatusBadRequest, "invalid_link",
 				"This confirmation link is invalid or has expired. Request a new one below.")
 		case errors.Is(err, storage.ErrVerificationPassword):
+			recordFailedLogin(r, limitKey)
 			utils.APIJSONError(w, http.StatusUnauthorized, "invalid_credentials",
 				"That isn't the password this account was signed up with. If you signed up more than once, "+
 					"use the password from your latest sign-up and the link from the latest email.")
@@ -159,7 +166,12 @@ func APIV1VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeVerifiedOnly(w)
 		return
 	}
-	if err := establishSession(w, r, profile); err != nil {
+	// A site that only allows single sign-on gets no password sign-in here either.
+	if storage.SSOOnlyFor(userID) {
+		writeVerifiedOnly(w)
+		return
+	}
+	if err := signInSession(w, r, profile, ""); err != nil {
 		fmt.Printf("APIV1VerifyEmail session: %v\n", err)
 		writeVerifiedOnly(w)
 		return

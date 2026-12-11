@@ -54,6 +54,8 @@ type apiUserMeJSON struct {
 	IsSiteOwner bool `json:"is_site_owner"`
 	// CanEditName is true in company mode for those allowed to set their own name.
 	CanEditName bool `json:"can_edit_name"`
+	// IsGuest marks a company-mode guest account.
+	IsGuest bool `json:"is_guest"`
 }
 
 func profileToMeJSON(p *storage.UserProfile) apiUserMeJSON {
@@ -79,6 +81,7 @@ func profileToMeJSON(p *storage.UserProfile) apiUserMeJSON {
 		ManagesPeople:           access.SeesPeople(),
 		IsSiteOwner:             access.Owner,
 		CanEditName:             domain.CanEditNames(p.ID, access, p.ID),
+		IsGuest:                 storage.IsGuestUser(p.ID),
 	}
 }
 
@@ -88,9 +91,22 @@ func writeAPIUserJSON(w http.ResponseWriter, status int, p *storage.UserProfile)
 	_ = json.NewEncoder(w).Encode(profileToMeJSON(p))
 }
 
-// establishSession signs p in on this browser. Each sign-in gets a fresh session
-// id and records the account's session version, so it can be revoked later.
+// establishSession re-issues the session of a person already signed in on this
+// browser (after a password change, say). It gets a fresh session id and the
+// account's current session version, and keeps the sign-in time and method.
 func establishSession(w http.ResponseWriter, r *http.Request, p *storage.UserProfile) error {
+	return writeSession(w, r, p, "", true)
+}
+
+// signInSession records a new sign-in of p on this browser, by method
+// ("" for a password; utils.AuthMethodSSO and AuthMethodPasskey skip the local
+// MFA requirement). Nothing carries over from a cookie already in the browser:
+// a password sign-in must never inherit an earlier SSO or passkey exemption.
+func signInSession(w http.ResponseWriter, r *http.Request, p *storage.UserProfile, method string) error {
+	return writeSession(w, r, p, method, false)
+}
+
+func writeSession(w http.ResponseWriter, r *http.Request, p *storage.UserProfile, method string, reissue bool) error {
 	session, err := sessionstore.GetSession(r)
 	if err != nil {
 		return err
@@ -99,16 +115,29 @@ func establishSession(w http.ResponseWriter, r *http.Request, p *storage.UserPro
 	if err != nil {
 		return err
 	}
+	now := time.Now().Unix()
+	signedInAt := now
+	if prev, ok := session.Values["user_id"].(int); reissue && ok && prev == p.ID {
+		if t, ok := session.Values[utils.SessionSignedInAtKey].(int64); ok && t > 0 {
+			signedInAt = t
+		}
+		if method == "" {
+			method, _ = session.Values[utils.SessionAuthMethodKey].(string)
+		}
+	}
 	session.Values = map[interface{}]interface{}{
-		utils.SessionIDKey:      sid,
-		utils.SessionVersionKey: p.SessionVersion,
-		"user_id":               p.ID,
-		"email":                 p.Email,
-		"user_name":             p.UserName,
-		"role_id":               p.RoleID,
-		"permissions":           p.Permissions,
-		"timezone":              p.Timezone,
-		"items_per_page":        p.ItemsPerPage,
+		utils.SessionIDKey:         sid,
+		utils.SessionVersionKey:    p.SessionVersion,
+		utils.SessionSignedInAtKey: signedInAt,
+		utils.SessionLastSeenKey:   now,
+		utils.SessionAuthMethodKey: method,
+		"user_id":                  p.ID,
+		"email":                    p.Email,
+		"user_name":                p.UserName,
+		"role_id":                  p.RoleID,
+		"permissions":              p.Permissions,
+		"timezone":                 p.Timezone,
+		"items_per_page":           p.ItemsPerPage,
 	}
 	if session.Options == nil && sessionstore.Store != nil && sessionstore.Store.Options != nil {
 		opts := *sessionstore.Store.Options
@@ -136,6 +165,10 @@ func APIV1AuthRegister(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body.")
 		return
 	}
+	if sso, err := storage.GetSSOSettings(); err == nil && sso.Configured() && sso.SSOOnly {
+		utils.APIJSONError(w, http.StatusForbidden, "sso_required", "This site uses single sign-on. Sign in with it to get an account.")
+		return
+	}
 	email := strings.TrimSpace(req.Email)
 	timezone := strings.TrimSpace(req.Timezone)
 	token := strings.TrimSpace(req.InviteToken)
@@ -154,6 +187,10 @@ func APIV1AuthRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := domain.ValidatePassword(req.Password); err != nil {
+		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", passwordPolicyMessage(err))
+		return
+	}
+	if err := domain.CheckNewAccountEmail(email); err != nil {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", passwordPolicyMessage(err))
 		return
 	}
@@ -271,7 +308,7 @@ func APIV1AuthRegister(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Internal server error.")
 		return
 	}
-	if err := establishSession(w, r, profile); err != nil {
+	if err := signInSession(w, r, profile, ""); err != nil {
 		fmt.Printf("APIV1AuthRegister session: %v\n", err)
 		utils.APIJSONError(w, http.StatusInternalServerError, "session_error", "Failed to create session.")
 		return
@@ -288,8 +325,8 @@ const signupMailPerHour = 5
 // timing reveals which happened. Usernames are public, so a taken one is reported.
 func registerWithVerification(w http.ResponseWriter, r *http.Request, email, userName, password, timezone string) {
 	// Every request here sends an email, so limit how often one client can do it.
-	allowed, err := utils.AllowRequest(context.WithoutCancel(r.Context()), utils.RedisClient,
-		"rl:tb:signup-mail:"+utils.ClientIP(r), signupMailPerHour, signupMailPerHour/3600.0, 1, 3600)
+	allowed, err := utils.AllowRequest(context.WithoutCancel(r.Context()),
+		"rl:tb:signup-mail:"+utils.ClientIP(r), signupMailPerHour, signupMailPerHour/3600.0, 3600)
 	if err != nil {
 		fmt.Printf("sign-up limit check: %v\n", err)
 	} else if !allowed {
@@ -438,6 +475,12 @@ func APIV1AuthLogin(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Internal server error.")
 		return
 	}
+	// Only reached with the right password. Admins keep password sign-in so a
+	// broken identity provider can't lock everyone out.
+	if storage.SSOOnlyFor(user.ID) {
+		utils.APIJSONError(w, http.StatusForbidden, "sso_required", "This site uses single sign-on. Use the sign-in button instead.")
+		return
+	}
 	// Only reached with the right password, so this reveals nothing to a guesser.
 	// Enforced only while the site can send email: otherwise there'd be no way to
 	// get a confirmation link, and the account would be locked out for good.
@@ -470,7 +513,7 @@ func APIV1AuthLogin(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]bool{"mfa_required": true})
 		return
 	}
-	if err := establishSession(w, r, profile); err != nil {
+	if err := signInSession(w, r, profile, ""); err != nil {
 		fmt.Printf("APIV1AuthLogin session: %v\n", err)
 		utils.APIJSONError(w, http.StatusInternalServerError, "session_error", "Failed to create session.")
 		return
@@ -482,8 +525,8 @@ func APIV1AuthLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // loginGateAllows checks the sign-in limits for email from this client and, when
-// the attempt can't proceed, writes the 429 and returns false. Redis errors fail
-// open: a Redis outage shouldn't stop everyone signing in.
+// the attempt can't proceed, writes the 429 and returns false. State store errors
+// fail open: an outage shouldn't stop everyone signing in.
 func loginGateAllows(w http.ResponseWriter, r *http.Request, email string) bool {
 	gate, err := utils.CheckLogin(r.Context(), email, utils.ClientIP(r))
 	if err != nil {

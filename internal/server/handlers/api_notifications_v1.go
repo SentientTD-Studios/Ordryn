@@ -16,12 +16,16 @@ type apiNotificationJSON struct {
 	Type        string  `json:"type"`
 	Title       string  `json:"title"`
 	Body        string  `json:"body"`
+	ImageURL    string  `json:"image_url,omitempty"`
 	ProjectID   *int    `json:"project_id,omitempty"`
 	TaskID      *int    `json:"task_id,omitempty"`
 	ProjectName string  `json:"project_name,omitempty"`
 	ActorName   string  `json:"actor_name,omitempty"`
 	ReadAt      *string `json:"read_at,omitempty"`
 	CreatedAt   string  `json:"created_at"`
+
+	// ActorVia is "local_agent" when the actor's local AI agent did it as them.
+	ActorVia string `json:"actor_via,omitempty"`
 }
 
 type apiNotificationListResponse struct {
@@ -38,8 +42,10 @@ func notificationToAPIJSON(n storage.UserNotification) apiNotificationJSON {
 		Type:        n.Type,
 		Title:       n.Title,
 		Body:        n.Body,
+		ImageURL:    n.ImageURL,
 		ProjectName: n.ProjectName,
 		ActorName:   n.ActorName,
+		ActorVia:    n.ActorVia,
 		CreatedAt:   n.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if n.ProjectID > 0 {

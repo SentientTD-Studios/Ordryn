@@ -44,6 +44,12 @@ type adminSettingsJSON struct {
 	// Stored on the member site role, not site_settings; admins can always create both.
 	MembersCanCreateProjects      bool `json:"members_can_create_projects"`
 	MembersCanCreateOrganizations bool `json:"members_can_create_organizations"`
+	// AI agent permissions on the member site role; admins always have both.
+	MembersCanUseLocalAgents   bool `json:"members_can_use_local_agents"`
+	MembersCanAddProjectAgents bool `json:"members_can_add_project_agents"`
+
+	// Ceremonies are built-in team ceremonies (refinement, ...) switched on site-wide; projects opt in.
+	Ceremonies map[string]bool `json:"ceremonies"`
 
 	// SiteMode can change only while SiteModeLocked is false (no projects or organizations yet).
 	SiteMode       string `json:"site_mode"`
@@ -103,8 +109,11 @@ type adminSettingsPatch struct {
 	AttachmentsEnabled        *bool  `json:"attachments_enabled"`
 	AttachmentMaxBytes        *int64 `json:"attachment_max_bytes"`
 
-	MembersCanCreateProjects      *bool `json:"members_can_create_projects"`
-	MembersCanCreateOrganizations *bool `json:"members_can_create_organizations"`
+	MembersCanCreateProjects      *bool           `json:"members_can_create_projects"`
+	MembersCanCreateOrganizations *bool           `json:"members_can_create_organizations"`
+	MembersCanUseLocalAgents      *bool           `json:"members_can_use_local_agents"`
+	MembersCanAddProjectAgents    *bool           `json:"members_can_add_project_agents"`
+	Ceremonies                    map[string]bool `json:"ceremonies"`
 
 	SiteMode    *string `json:"site_mode"`
 	CompanyHome *string `json:"company_home"`
@@ -181,10 +190,20 @@ func apiV1PatchAdminSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Site settings managers aren't admins: the site mode and what the User role may
-	// create stay with admins.
-	if req.SiteMode != nil || req.MembersCanCreateProjects != nil || req.MembersCanCreateOrganizations != nil {
+	// create or use stay with admins.
+	if req.SiteMode != nil || req.MembersCanCreateProjects != nil || req.MembersCanCreateOrganizations != nil ||
+		req.MembersCanUseLocalAgents != nil || req.MembersCanAddProjectAgents != nil {
 		if actorID, ok := apiUserFromRequest(r); !ok || !storage.UserHasSitePermission(actorID, storage.SitePermAdmin) {
-			utils.APIJSONError(w, http.StatusForbidden, "forbidden", "Only admins can change the site mode or what new accounts can create.")
+			utils.APIJSONError(w, http.StatusForbidden, "forbidden", "Only admins can change the site mode or what new accounts can create or use.")
+			return
+		}
+	}
+	// Image hosting decides where the server sends requests (the S3 endpoint and
+	// public URL) and which folder it writes to, so changing it is for admins.
+	// The settings form resends these fields on every save, so only a change counts.
+	if imageHostingChanged(&current.Image, &req) {
+		if actorID, ok := apiUserFromRequest(r); !ok || !storage.UserHasSitePermission(actorID, storage.SitePermAdmin) {
+			utils.APIJSONError(w, http.StatusForbidden, "forbidden", "Only admins can change image hosting.")
 			return
 		}
 	}
@@ -384,7 +403,16 @@ func apiV1PatchAdminSettings(w http.ResponseWriter, r *http.Request) {
 		next.Image.S3ForcePathStyle = *req.ImageS3ForcePathStyle
 	}
 	if req.ImageLocalPath != nil {
-		next.Image.LocalPath = strings.TrimSpace(*req.ImageLocalPath)
+		p := strings.TrimSpace(*req.ImageLocalPath)
+		// Only a changed path is checked, so a legacy path set before this rule
+		// still saves when the form resends it unchanged.
+		if p != current.Image.LocalPath {
+			if msg := imagehost.ValidateSettableLocalPath(p); msg != "" {
+				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", msg)
+				return
+			}
+		}
+		next.Image.LocalPath = p
 	}
 	if next.SiteName == "" || next.DefaultTimezone == "" {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "site_name and default_timezone are required.")
@@ -398,8 +426,8 @@ func apiV1PatchAdminSettings(w http.ResponseWriter, r *http.Request) {
 		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Global announcement text must be 500 characters or less.")
 		return
 	}
-	if next.EnableAPI && !utils.RedisAvailable() {
-		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Cannot enable REST API without Redis.")
+	if next.EnableAPI && !utils.StateStoreAvailable() {
+		utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", "Cannot enable the REST API without a state store (Redis or Postgres).")
 		return
 	}
 	if errMsg := validateEmailSettings(&next); errMsg != "" {
@@ -439,6 +467,16 @@ func apiV1PatchAdminSettings(w http.ResponseWriter, r *http.Request) {
 	if err := saveMemberCreatePerms(req); err != nil {
 		utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to save settings.")
 		return
+	}
+	if len(req.Ceremonies) > 0 {
+		if err := domain.SetSiteCeremonies(req.Ceremonies); err != nil {
+			if errors.Is(err, domain.ErrValidation) {
+				utils.APIJSONError(w, http.StatusBadRequest, "invalid_request", sharingClientMessage(err, "Invalid request."))
+				return
+			}
+			utils.APIJSONError(w, http.StatusInternalServerError, "internal_error", "Failed to save settings.")
+			return
+		}
 	}
 	if req.CompanyHome != nil {
 		if err := storage.SetCompanyHome(strings.TrimSpace(*req.CompanyHome)); err != nil {
@@ -577,13 +615,22 @@ func taskTextLengthFromPatch(w http.ResponseWriter, field string, n int) (int, b
 type adminSettingsExtras struct {
 	Projects       bool
 	Organizations  bool
+	LocalAgents    bool
+	ProjectAgents  bool
 	SiteModeLocked bool
 	CompanyHome    string
+	Ceremonies     map[string]bool
 }
 
 func loadAdminSettingsExtras() (adminSettingsExtras, error) {
 	var p adminSettingsExtras
 	var err error
+	if p.LocalAgents, err = storage.RoleHasPermission(storage.MemberRoleName, storage.SitePermAgentsLocal); err != nil {
+		return p, err
+	}
+	if p.ProjectAgents, err = storage.RoleHasPermission(storage.MemberRoleName, storage.SitePermAgentsProject); err != nil {
+		return p, err
+	}
 	if p.Projects, err = storage.RoleHasPermission(storage.MemberRoleName, storage.SitePermProjectsCreate); err != nil {
 		return p, err
 	}
@@ -591,6 +638,9 @@ func loadAdminSettingsExtras() (adminSettingsExtras, error) {
 		return p, err
 	}
 	if p.SiteModeLocked, err = storage.SiteModeLocked(); err != nil {
+		return p, err
+	}
+	if p.Ceremonies, err = storage.GetSiteCeremonyFeatures(); err != nil {
 		return p, err
 	}
 	if p.CompanyHome, err = storage.GetCompanyHome(); err != nil {
@@ -608,6 +658,16 @@ func saveMemberCreatePerms(req adminSettingsPatch) error {
 	// Nobody creates organizations in company mode; teams come from Manage teams.
 	if req.MembersCanCreateOrganizations != nil && !storage.IsCompanyMode() {
 		if err := storage.SetRolePermission(storage.MemberRoleName, storage.SitePermOrgsCreate, *req.MembersCanCreateOrganizations); err != nil {
+			return err
+		}
+	}
+	if req.MembersCanUseLocalAgents != nil {
+		if err := storage.SetRolePermission(storage.MemberRoleName, storage.SitePermAgentsLocal, *req.MembersCanUseLocalAgents); err != nil {
+			return err
+		}
+	}
+	if req.MembersCanAddProjectAgents != nil {
+		if err := storage.SetRolePermission(storage.MemberRoleName, storage.SitePermAgentsProject, *req.MembersCanAddProjectAgents); err != nil {
 			return err
 		}
 	}
@@ -644,9 +704,12 @@ func adminSettingsView(s *storage.SiteSettings, perms adminSettingsExtras) admin
 		AttachmentMaxBytes:            storage.ClampAttachmentMaxBytes(s.AttachmentMaxBytes),
 		MembersCanCreateProjects:      perms.Projects,
 		MembersCanCreateOrganizations: perms.Organizations,
+		MembersCanUseLocalAgents:      perms.LocalAgents,
+		MembersCanAddProjectAgents:    perms.ProjectAgents,
 		SiteMode:                      s.SiteMode,
 		SiteModeLocked:                perms.SiteModeLocked,
 		CompanyHome:                   perms.CompanyHome,
+		Ceremonies:                    perms.Ceremonies,
 		EmailProvider:                 s.Email.Provider,
 		EmailFromAddress:              s.Email.FromAddress,
 		EmailFromName:                 s.Email.FromName,
@@ -820,4 +883,27 @@ func apiV1AdminSetUsername(w http.ResponseWriter, r *http.Request, userID int) {
 		"id":        profile.ID,
 		"user_name": profile.UserName,
 	})
+}
+
+// imageHostingChanged reports whether req would change any image hosting
+// setting. The maximum size is included so the API matches the admin-only card.
+func imageHostingChanged(cur *imagehost.Config, req *adminSettingsPatch) bool {
+	differs := func(sent *string, saved string) bool {
+		return sent != nil && strings.TrimSpace(*sent) != saved
+	}
+	if req.ImageMaxBytes != nil && imagehost.NormalizeMaxBytes(*req.ImageMaxBytes) != imagehost.NormalizeMaxBytes(cur.MaxBytes) {
+		return true
+	}
+	if req.ImageHostingProvider != nil && imagehost.NormalizeProvider(*req.ImageHostingProvider) != imagehost.NormalizeProvider(cur.Provider) {
+		return true
+	}
+	if req.ImageS3SecretKey != nil && strings.TrimSpace(*req.ImageS3SecretKey) != "" {
+		return true
+	}
+	if req.ImageS3ForcePathStyle != nil && *req.ImageS3ForcePathStyle != cur.S3ForcePathStyle {
+		return true
+	}
+	return differs(req.ImageS3Endpoint, cur.S3Endpoint) || differs(req.ImageS3Region, cur.S3Region) ||
+		differs(req.ImageS3Bucket, cur.S3Bucket) || differs(req.ImageS3AccessKey, cur.S3AccessKey) ||
+		differs(req.ImageS3PublicURL, cur.S3PublicURL) || differs(req.ImageLocalPath, cur.LocalPath)
 }

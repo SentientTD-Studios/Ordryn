@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"GoTodo/internal/actorctx"
 	"GoTodo/internal/storage"
 )
 
@@ -27,7 +28,33 @@ var (
 		}
 		return storage.HasProjectPerm(projectID, proj.Role, storage.PermProjectManage)
 	}
+	localAgentSiteAllowed = func(userID int) bool {
+		return storage.UserHasSitePermission(userID, storage.SitePermAgentsLocal)
+	}
+	// A project can keep members' local AI agents out, entirely or by role.
+	// Every request from a local agent key needs this, so it's cached per user.
+	localAgentProjectAllowed = func(projectID, userID int) bool {
+		a, err := storage.CachedLocalAgentAccess(userID)
+		return err == nil && a.Allowed(projectID)
+	}
+	localAgentBlockedProjects = func(userID int) ([]int, error) {
+		a, err := storage.CachedLocalAgentAccess(userID)
+		if err != nil {
+			return nil, err
+		}
+		return a.Blocked(), nil
+	}
 )
+
+type localAgentBlockedKey struct{}
+
+// LocalAgentBlockedProjectIDs returns the projects a local agent key's list
+// request must leave out: ones the owner can open that keep local agents out.
+// It is empty for every other request.
+func LocalAgentBlockedProjectIDs(r *http.Request) []int {
+	ids, _ := r.Context().Value(localAgentBlockedKey{}).([]int)
+	return ids
+}
 
 // scopedKeyError is a rejection with the HTTP response it should produce.
 type scopedKeyError struct {
@@ -103,7 +130,13 @@ func authenticateBearer(w http.ResponseWriter, r *http.Request, token string) bo
 		return false
 	}
 	if p.IsLocalAgent {
-		if err := authorizeLocalAgentKeyRequest(r, p); err != nil {
+		if err := checkLocalAgentKey(r, p); err != nil {
+			writeScopedKeyError(w, err)
+			return false
+		}
+	}
+	if p.IsIdentity {
+		if err := authorizeIdentityKeyRequest(r, p); err != nil {
 			writeScopedKeyError(w, err)
 			return false
 		}
@@ -135,6 +168,55 @@ func writeScopedKeyError(w http.ResponseWriter, err error) {
 	APIJSONError(w, http.StatusInternalServerError, "internal_error", "Request failed.")
 }
 
+func errIdentityEndpoint() error {
+	return &scopedKeyError{http.StatusForbidden, "forbidden",
+		"Sign-in keys can only read the profile and organizations, and revoke themselves."}
+}
+
+// authorizeIdentityKeyRequest is the allowlist for identity keys (device-flow
+// "Sign in with Ordryn" for other apps). Anything not matched here is denied.
+func authorizeIdentityKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) error {
+	if !p.HasScope(storage.APIScopeProfileRead) {
+		return errScopedMissing(storage.APIScopeProfileRead)
+	}
+	parts := strings.Split(apiRoutePath(r), "/")
+	switch {
+	// /me: who signed in.
+	case len(parts) == 1 && parts[0] == "me" && r.Method == http.MethodGet:
+		return nil
+	// /organizations: the caller's organizations and whether they manage each.
+	case len(parts) == 1 && parts[0] == "organizations" && r.Method == http.MethodGet:
+		return nil
+	// /api-keys/{id}: the key may revoke itself and no other key.
+	case len(parts) == 2 && parts[0] == "api-keys" && r.Method == http.MethodDelete:
+		if id, ok := positiveInt(parts[1]); ok && id == p.KeyID {
+			return nil
+		}
+	}
+	return errIdentityEndpoint()
+}
+
+// checkLocalAgentKey runs every check on a local agent key's request. The
+// permissions are read live so taking them away stops keys already handed out.
+func checkLocalAgentKey(r *http.Request, p *storage.APIKeyPrincipal) error {
+	if !localAgentSiteAllowed(p.UserID) {
+		return &scopedKeyError{http.StatusForbidden, "agents_disabled",
+			"Local AI agents are turned off for your account. Ask an admin to allow them for your role."}
+	}
+	// A key limited to a project stops when the project, or the owner's role
+	// there, no longer lets local agents in.
+	if p.LimitProjectID > 0 && !localAgentProjectAllowed(p.LimitProjectID, p.UserID) {
+		return &scopedKeyError{http.StatusForbidden, "agents_disabled",
+			"Local AI agents are turned off for you in this key's project."}
+	}
+	if err := authorizeLocalAgentKeyRequest(r, p); err != nil {
+		return err
+	}
+	// The key acts as its owner, but what it writes is marked "via AI agent".
+	*r = *r.WithContext(actorctx.WithLocalAgent(r.Context(), p.KeyID))
+	return nil
+}
+
 func errLocalAgentEndpoint() error {
 	return &scopedKeyError{http.StatusForbidden, "forbidden",
 		"Local agent keys can only read and work on tasks; this endpoint is not available to them."}
@@ -154,11 +236,71 @@ func authorizeLocalAgentKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) 
 		}
 		return nil
 	}
-	inProject := func(taskID int) error {
-		if pid == 0 {
-			return nil // the handler checks the owner's access
+
+	// A key for all the owner's projects still stays out of projects that keep
+	// local agents out (a key limited to one is refused in authenticateBearer).
+	var blocked []int
+	blockedLoaded := false
+	loadBlocked := func() ([]int, error) {
+		if !blockedLoaded {
+			ids, err := localAgentBlockedProjects(p.UserID)
+			if err != nil {
+				return nil, &scopedKeyError{http.StatusInternalServerError, "internal_error", "Request failed."}
+			}
+			blocked, blockedLoaded = ids, true
 		}
-		return requireTaskInProject(taskID, pid)
+		return blocked, nil
+	}
+	allowProject := func(projectID int) error {
+		if pid > 0 || projectID <= 0 {
+			return nil
+		}
+		ids, err := loadBlocked()
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if id == projectID {
+				return errScopedNotFound()
+			}
+		}
+		return nil
+	}
+	// filterLists hands the blocked projects to list handlers, which leave them out.
+	filterLists := func() error {
+		if pid > 0 {
+			return nil
+		}
+		ids, err := loadBlocked()
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			*r = *r.WithContext(context.WithValue(r.Context(), localAgentBlockedKey{}, ids))
+		}
+		return nil
+	}
+	allowQueryProject := func(param string) error {
+		if v, ok := positiveInt(strings.TrimSpace(r.URL.Query().Get(param))); ok {
+			return allowProject(v)
+		}
+		return nil
+	}
+	inProject := func(taskID int) error {
+		if pid > 0 {
+			return requireTaskInProject(taskID, pid)
+		}
+		projectID, err := scopedKeyTaskProjectID(taskID)
+		if err != nil {
+			return nil // the handler answers for a task that doesn't exist
+		}
+		return allowProject(projectID)
+	}
+	checkBody := func(create bool) error {
+		if pid > 0 {
+			return checkScopedTaskBody(r, pid, create, nil)
+		}
+		return checkLocalAgentTaskBody(r, allowProject, inProject)
 	}
 
 	switch {
@@ -170,6 +312,22 @@ func authorizeLocalAgentKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) 
 	case len(parts) == 1 && parts[0] == "me" && r.Method == http.MethodGet:
 		return require(storage.APIScopeTasksRead)
 
+	// /search: pinned to the key's project, like the task list.
+	case len(parts) == 1 && parts[0] == "search" && r.Method == http.MethodGet:
+		if err := require(storage.APIScopeTasksRead); err != nil {
+			return err
+		}
+		if pid == 0 {
+			if err := allowQueryProject("project"); err != nil {
+				return err
+			}
+			return filterLists()
+		}
+		q := r.URL.Query()
+		q.Set("project", strconv.Itoa(pid))
+		r.URL.RawQuery = q.Encode()
+		return nil
+
 	// /tasks
 	case len(parts) == 1 && parts[0] == "tasks":
 		switch r.Method {
@@ -177,20 +335,21 @@ func authorizeLocalAgentKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) 
 			if err := require(storage.APIScopeTasksRead); err != nil {
 				return err
 			}
-			if pid > 0 {
-				q := r.URL.Query()
-				q.Set("project", strconv.Itoa(pid))
-				r.URL.RawQuery = q.Encode()
+			if pid == 0 {
+				if err := allowQueryProject("project"); err != nil {
+					return err
+				}
+				return filterLists()
 			}
+			q := r.URL.Query()
+			q.Set("project", strconv.Itoa(pid))
+			r.URL.RawQuery = q.Encode()
 			return nil
 		case http.MethodPost:
 			if err := require(storage.APIScopeTasksWrite); err != nil {
 				return err
 			}
-			if pid > 0 {
-				return checkScopedTaskBody(r, pid, true, nil)
-			}
-			return nil
+			return checkBody(true)
 		}
 
 	// /tasks/{id}
@@ -212,10 +371,7 @@ func authorizeLocalAgentKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) 
 			if err := inProject(taskID); err != nil {
 				return err
 			}
-			if pid > 0 {
-				return checkScopedTaskBody(r, pid, false, nil)
-			}
-			return nil
+			return checkBody(false)
 		}
 
 	// /tasks/{id}/comments and /tasks/{id}/claim
@@ -235,7 +391,8 @@ func authorizeLocalAgentKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) 
 				return err
 			}
 			return inProject(taskID)
-		case parts[2] == "claim" && (r.Method == http.MethodPost || r.Method == http.MethodDelete):
+		case (parts[2] == "claim" && (r.Method == http.MethodPost || r.Method == http.MethodDelete)) ||
+			(parts[2] == "reviewer" && (r.Method == http.MethodPut || r.Method == http.MethodDelete)):
 			if err := require(storage.APIScopeTasksWrite); err != nil {
 				return err
 			}
@@ -247,7 +404,10 @@ func authorizeLocalAgentKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) 
 		if pid > 0 {
 			return errScopedEndpoint(pid)
 		}
-		return require(storage.APIScopeTasksRead)
+		if err := require(storage.APIScopeTasksRead); err != nil {
+			return err
+		}
+		return filterLists()
 
 	// /projects/{id} and its read-only lookups (statuses, sprints, custom fields)
 	case parts[0] == "projects" && len(parts) >= 2 && len(parts) <= 3 && r.Method == http.MethodGet:
@@ -265,28 +425,68 @@ func authorizeLocalAgentKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) 
 				return errLocalAgentEndpoint()
 			}
 		}
-		return require(storage.APIScopeTasksRead)
+		if err := require(storage.APIScopeTasksRead); err != nil {
+			return err
+		}
+		return allowProject(id)
 
 	// /tags?project_id=N (read-only)
 	case len(parts) == 1 && parts[0] == "tags" && r.Method == http.MethodGet:
 		if err := require(storage.APIScopeTasksRead); err != nil {
 			return err
 		}
-		if pid > 0 {
-			raw := strings.TrimSpace(r.URL.Query().Get("project_id"))
-			if raw != "" && raw != strconv.Itoa(pid) {
-				return errScopedNotFound()
+		if pid == 0 {
+			if err := allowQueryProject("project_id"); err != nil {
+				return err
 			}
-			q := r.URL.Query()
-			q.Set("project_id", strconv.Itoa(pid))
-			r.URL.RawQuery = q.Encode()
+			return filterLists()
 		}
+		raw := strings.TrimSpace(r.URL.Query().Get("project_id"))
+		if raw != "" && raw != strconv.Itoa(pid) {
+			return errScopedNotFound()
+		}
+		q := r.URL.Query()
+		q.Set("project_id", strconv.Itoa(pid))
+		r.URL.RawQuery = q.Encode()
 		return nil
 	}
 	if pid > 0 {
 		return errScopedEndpoint(pid)
 	}
 	return errLocalAgentEndpoint()
+}
+
+// checkLocalAgentTaskBody keeps a task create or update by a key for all the
+// owner's projects out of projects that keep local agents out: project_id may
+// not name one, and parent_id may not be one of their tasks. The handler
+// still applies the owner's own access.
+func checkLocalAgentTaskBody(r *http.Request, allowProject func(int) error, allowTask func(int) error) error {
+	if r.Body == nil {
+		return nil
+	}
+	body, err := readTaskBody(r)
+	if err != nil {
+		return err
+	}
+	// encoding/json matches field names case-insensitively, so check every spelling.
+	for key, val := range body {
+		var id *int
+		switch {
+		case strings.EqualFold(key, "project_id"):
+			if json.Unmarshal(val, &id) == nil && id != nil {
+				if err := allowProject(*id); err != nil {
+					return err
+				}
+			}
+		case strings.EqualFold(key, "parent_id"):
+			if json.Unmarshal(val, &id) == nil && id != nil && *id > 0 {
+				if err := allowTask(*id); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // authorizeProjectKeyRequest is the allowlist for project-scoped keys. Anything
@@ -329,6 +529,16 @@ func authorizeProjectKeyRequest(r *http.Request, p *storage.APIKeyPrincipal) err
 			return err
 		}
 		return requireTaskInProject(taskID, pid)
+
+	// /search: pinned to the key's project, like the task list.
+	case len(parts) == 1 && parts[0] == "search" && r.Method == http.MethodGet:
+		if err := require(storage.APIScopeTasksRead); err != nil {
+			return err
+		}
+		q := r.URL.Query()
+		q.Set("project", strconv.Itoa(pid))
+		r.URL.RawQuery = q.Encode()
+		return nil
 
 	// /tasks
 	case len(parts) == 1 && parts[0] == "tasks":
@@ -428,6 +638,24 @@ func requireTaskInProject(taskID, projectID int) error {
 	return nil
 }
 
+// readTaskBody reads a task create or update body for a check and puts it back
+// for the handler.
+func readTaskBody(r *http.Request) (map[string]json.RawMessage, error) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	_ = r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errScopedBadRequest("Failed to read body.")
+	}
+	// Fail closed: a body this check cannot read is never passed on, so a
+	// laxer decoder in a handler can't smuggle fields past it.
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+		return nil, errScopedBadRequest("Request body must be a JSON object.")
+	}
+	return body, nil
+}
+
 // checkScopedTaskBody keeps creates and updates inside the key's project:
 // project_id may only name that project, and parent_id must be one of its tasks.
 // For agent keys it also applies the agent's field and status guardrails.
@@ -438,17 +666,9 @@ func checkScopedTaskBody(r *http.Request, projectID int, create bool, agent *sto
 		}
 		return nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	_ = r.Body.Close()
-	r.Body = io.NopCloser(bytes.NewReader(raw))
+	body, err := readTaskBody(r)
 	if err != nil {
-		return errScopedBadRequest("Failed to read body.")
-	}
-	// Fail closed: a body this check cannot read is never passed on, so a
-	// laxer decoder in a handler can't smuggle fields past it.
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
-		return errScopedBadRequest("Request body must be a JSON object.")
+		return err
 	}
 
 	// encoding/json matches field names case-insensitively, so check every
@@ -484,16 +704,16 @@ func checkScopedTaskBody(r *http.Request, projectID int, create bool, agent *sto
 // agentBodyFields maps task body keys to the guardrail that governs them.
 // Keys not listed here are refused for agents (fail closed).
 var agentBodyFields = map[string]string{
-	"title":           storage.AgentFieldTitle,
-	"description":     storage.AgentFieldDescription,
-	"priority":        storage.AgentFieldPriority,
-	"due_date":        storage.AgentFieldDueDate,
-	"clear_due_date":  storage.AgentFieldDueDate,
-	"tag_ids":         storage.AgentFieldTags,
-	"estimate_points": storage.AgentFieldEstimate,
-	"sprint_id":       storage.AgentFieldSprint,
-	"fields":          storage.AgentFieldCustomFields,
-	"status_id":       storage.AgentFieldStatus,
+	"title":          storage.AgentFieldTitle,
+	"description":    storage.AgentFieldDescription,
+	"priority":       storage.AgentFieldPriority,
+	"due_date":       storage.AgentFieldDueDate,
+	"clear_due_date": storage.AgentFieldDueDate,
+	"tag_ids":        storage.AgentFieldTags,
+	"estimate_hours": storage.AgentFieldEstimate,
+	"sprint_id":      storage.AgentFieldSprint,
+	"fields":         storage.AgentFieldCustomFields,
+	"status_id":      storage.AgentFieldStatus,
 }
 
 // checkAgentTaskFields enforces an agent's guardrails on a task create or update.

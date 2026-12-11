@@ -32,6 +32,11 @@ var publicAPIAllowlist = map[string]string{
 	"/auth/device/code":        "devicePublic",
 	"/auth/device/token":       "devicePublic",
 	"/auth/device/status":      "device user_code poll",
+	"/chat/directory":          "chat server client credentials (HTTP Basic), checked in the handler",
+	"/chat/accounts":           "chat server client credentials (HTTP Basic), checked in the handler",
+	"/chat/projects":           "chat server client credentials (HTTP Basic), checked in the handler",
+	"/chat/links/":             "chat server client credentials (HTTP Basic), checked in the handler",
+	"/chat/events":             "chat server client credentials (HTTP Basic), checked in the handler",
 }
 
 var protectedWrappers = []string{
@@ -39,6 +44,7 @@ var protectedWrappers = []string{
 	"AuthSessionChain",
 	"AuthMeChain",
 	"AdminAPIChain",
+	"AccountSecurityChain",
 	"InviteAPIChain",
 	"v1(",
 	"authPublic(",

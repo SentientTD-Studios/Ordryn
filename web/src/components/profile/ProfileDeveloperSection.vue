@@ -7,9 +7,11 @@ import { useConfirm } from '@/composables/useConfirm'
 import { useToast } from '@/composables/useToast'
 import { keyExpiryLabel, scopeLabel } from '@/utils/projectApiKeys'
 import LocalAgentKeysCard from './LocalAgentKeysCard.vue'
+import { useAuth } from '@/composables/useAuth'
 
 const { push } = useToast()
 const { askConfirm } = useConfirm()
+const { hasSitePermission } = useAuth()
 const keys = ref<APIKey[]>([])
 const keyName = ref('')
 const mintedKey = ref('')
@@ -85,7 +87,16 @@ onMounted(() => {
 </script>
 
 <template>
-  <LocalAgentKeysCard @created="loadKeys" />
+  <LocalAgentKeysCard v-if="hasSitePermission('agents:local')" @created="loadKeys" />
+  <div v-else id="local-agents-section" class="card mb-4">
+    <div class="card-header">
+      <h3 class="card-title mb-0">Local AI agents</h3>
+    </div>
+    <div class="card-body small text-muted">
+      Local AI agents are turned off for your role. Ask an admin if you need them. Any local agent keys you made
+      earlier stop working while this is off.
+    </div>
+  </div>
   <div id="api-keys-section" class="card mb-4">
     <div class="card-header">
       <h3 class="card-title mb-0">API keys</h3>
@@ -154,7 +165,14 @@ onMounted(() => {
               </div>
               <div class="api-key-field">
                 <span class="api-key-field-label">Projects</span>
-                <span class="api-key-field-value">{{ key.project_id ? `Only ${key.project_name || `#${key.project_id}`}` : 'All my projects' }}</span>
+                <span class="api-key-field-value">
+                  {{ key.project_id ? `Only ${key.project_name || `#${key.project_id}`}` : 'All my projects' }}
+                  <span
+                    v-if="key.project_blocked"
+                    class="badge text-bg-warning ms-1"
+                    title="This project doesn't allow your local AI agent right now, so the key is refused until it does."
+                  >Blocked by project</span>
+                </span>
               </div>
               <div class="api-key-field">
                 <span class="api-key-field-label">Expires</span>

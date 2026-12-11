@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { pathPrefix } from '@/base'
 import { useAuth } from '@/composables/useAuth'
 import { useSite } from '@/composables/useSite'
+import { siteSlug } from '@/utils/siteSlug'
 
 const { isAuthenticated } = useAuth()
 const { siteName, refresh: refreshSite } = useSite()
 const basePath = ref(pathPrefix())
+// Keys and MCP server names start with the site's own name.
+const slug = computed(() => siteSlug(siteName.value))
+const keyPrefix = computed(() => slug.value.replace(/-/g, ''))
 
 onMounted(() => {
   document.body.classList.add('api-docs-page')
@@ -174,7 +178,7 @@ onUnmounted(() => {
                     <p class="text-muted small mb-0">
                         Personal keys are created on the profile page; project keys in a project's settings under
                         <strong>API keys</strong>. Either is shown in full only once at creation.
-                        Revoked keys stop working immediately. The API requires Redis for key validation and rate limiting.
+                        Revoked keys stop working immediately. The API requires the server's state store (Redis or Postgres) for key validation and rate limiting.
                     </p>
 
                     <h2 id="project-keys" class="h4 mt-4">Project API keys</h2>
@@ -202,7 +206,7 @@ Content-Type: application/json
 
 { "name": "Zapier intake", "scopes": ["tasks:read", "tasks:write"], "expires_at": "2027-01-01T00:00:00Z" }
 
-→ 201 { "id", "name", "key_prefix", "scopes", "expires_at", "key": "gotodo_…" }</code></pre>
+→ 201 { "id", "name", "key_prefix", "scopes", "expires_at", "key": "{{ keyPrefix }}_…" }</code></pre>
 
                     <h2 id="local-agent-keys" class="h4 mt-4">Local agent keys</h2>
                     <p>
@@ -219,12 +223,23 @@ Content-Type: application/json
                         <code>comments:write</code> only if the agent should update tasks or comment. Set <code>project_id</code>
                         to limit the key to one project: other projects' tasks then return 404 and lists are filtered to it.
                     </p>
+                    <p>
+                        A project can keep local agents out with its <code>local_agents_enabled</code> setting, or by leaving
+                        <code>local_agents:use</code> off a role. Projects show <code>local_agents_allowed</code> for you. A key
+                        limited to such a project gets 403 <code>agents_disabled</code>; a key for all your projects gets 404 for
+                        its tasks and lists leave it out.
+                    </p>
+                    <p>
+                        What the agent does is marked: comments carry <code>posted_via: "local_agent"</code>, task history
+                        events and notifications carry <code>actor_via: "local_agent"</code>, and the app shows them as
+                        <strong>via AI agent</strong> under your name.
+                    </p>
                     <pre class="api-docs-pre"><code>POST {{ basePath }}/api/v2/api-keys
 Content-Type: application/json
 
 { "name": "Laptop – Claude Code", "kind": "local_agent", "scopes": ["tasks:read", "comments:write"], "project_id": 12, "expires_at": null }
 
-→ 201 { "id", "name", "kind": "local_agent", "scopes", "project_id", "project_name", "expires_at", "key": "gotodo_…" }</code></pre>
+→ 201 { "id", "name", "kind": "local_agent", "scopes", "project_id", "project_name", "expires_at", "key": "{{ keyPrefix }}_…" }</code></pre>
                     <p>
                         Over MCP, a local agent key gets <code>get_context</code>, <code>get_project</code>, <code>get_task</code>
                         (with <code>include_comments</code>), <code>get_task_comments</code>, and <code>list_tasks</code>
@@ -233,8 +248,8 @@ Content-Type: application/json
                         and with <code>comments:write</code> it gets <code>add_comment</code>. Tools outside the key's scopes
                         aren't listed. <code>task_id</code> also accepts <code>"#123"</code> or a pasted <code>/tasks/123</code> link.
                     </p>
-                    <pre class="api-docs-pre"><code>claude mcp add --transport http gotodo https://todo.example.com{{ basePath }}/api/v2/mcp \
-  --header "Authorization: Bearer gotodo_…"</code></pre>
+                    <pre class="api-docs-pre"><code>claude mcp add --transport http {{ slug }} https://todo.example.com{{ basePath }}/api/v2/mcp \
+  --header "Authorization: Bearer {{ keyPrefix }}_…"</code></pre>
 
                     <h2 id="ai-agents" class="h4 mt-4">AI agents &amp; MCP</h2>
                     <p>
@@ -312,8 +327,8 @@ POST {{ basePath }}/api/v2/agent/runs/41/finish        { "status": "succeeded", 
                         tool runs through the REST API with the same key, so guardrails and rate limits are identical.
                         Refusals come back as tool results with <code>isError: true</code>.
                     </p>
-                    <pre class="api-docs-pre"><code>claude mcp add --transport http gotodo-release_bot https://todo.example.com{{ basePath }}/api/v2/mcp \
-  --header "Authorization: Bearer gotodo_…"</code></pre>
+                    <pre class="api-docs-pre"><code>claude mcp add --transport http {{ slug }}-release_bot https://todo.example.com{{ basePath }}/api/v2/mcp \
+  --header "Authorization: Bearer {{ keyPrefix }}_…"</code></pre>
 
                     <h2 id="automation" class="h4 mt-4">Automation rules</h2>
                     <p>
@@ -339,7 +354,7 @@ POST {{ basePath }}/api/v2/agent/runs/41/finish        { "status": "succeeded", 
                     <p>
                         Browser / SPA clients can register and log in with JSON and receive an httpOnly session cookie
                         (same cookie store as the legacy web UI). Resource routes under <code>/api/v2</code> accept either
-                        that cookie or a Bearer API key (Redis required for rate limiting / key lookup).
+                        that cookie or a Bearer API key.
                         Session traffic uses a higher rate-limit budget than Bearer keys; see <a href="#rate-limits">Rate limits</a>.
                     </p>
                     <table class="table table-sm api-docs-table">
@@ -352,16 +367,16 @@ POST {{ basePath }}/api/v2/agent/runs/41/finish        { "status": "succeeded", 
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/register</code></td><td>Public (API enabled + Redis)</td><td>Create account with unique <code>user_name</code>; respects invite-only settings; sets session cookie; returns user JSON</td></tr>
-                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/login</code></td><td>Public (API enabled + Redis)</td><td>Email/password login; if MFA is enabled returns <code>{"mfa_required":true}</code> with a pending cookie instead of a full session</td></tr>
+                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/register</code></td><td>Public (API enabled)</td><td>Create account with unique <code>user_name</code>; respects invite-only settings; sets session cookie; returns user JSON</td></tr>
+                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/login</code></td><td>Public (API enabled)</td><td>Email/password login; if MFA is enabled returns <code>{"mfa_required":true}</code> with a pending cookie instead of a full session</td></tr>
                             <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/mfa/verify</code></td><td>Public (pending MFA cookie)</td><td>Submit a TOTP or recovery code to complete login</td></tr>
                             <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/logout</code></td><td>API enabled</td><td>Signs out this session (cookie cleared and revoked)</td></tr>
                             <tr><td><span class="badge bg-success">GET</span></td><td><code>/api/v2/auth/username-available</code></td><td>Public</td><td>Check username format and availability</td></tr>
                             <tr><td><span class="badge bg-success">GET</span></td><td><code>/api/v2/users/search</code></td><td>Session cookie or Bearer</td><td>Username prefix search for project invites, or project members when <code>project_id</code> is set (no emails)</td></tr>
                             <tr><td><span class="badge bg-success">GET</span> <span class="badge bg-warning text-dark">PATCH</span></td><td><code>/api/v2/me</code></td><td>Session cookie or Bearer</td><td>Read profile or update prefs (username not editable here)</td></tr>
                             <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/me/username</code></td><td>Session cookie or Bearer</td><td>One-time username claim when <code>username_change_available</code></td></tr>
-                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/me/password</code></td><td>Session cookie or Bearer</td><td>Change password; signs out other sessions</td></tr>
-                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/me/sign-out-others</code></td><td>Session cookie or Bearer</td><td>Sign out every other session</td></tr>
+                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/me/password</code></td><td>Session cookie only</td><td>Change password; signs out other sessions</td></tr>
+                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/me/sign-out-others</code></td><td>Session cookie only</td><td>Sign out every other session</td></tr>
                             <tr><td><span class="badge bg-success">GET</span></td><td><code>/api/v2/me/mfa</code></td><td>Session cookie or Bearer</td><td>Whether MFA is enabled and unused recovery codes remaining</td></tr>
                             <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/me/mfa/setup</code></td><td>Session cookie or Bearer</td><td>Begin TOTP enrollment; returns secret and otpauth URL</td></tr>
                             <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/me/mfa/enable</code></td><td>Session cookie or Bearer</td><td>Confirm a TOTP code; returns five recovery codes once</td></tr>
@@ -403,8 +418,8 @@ POST {{ basePath }}/api/v2/auth/mfa/verify
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/device/code</code></td><td>Public (API enabled + Redis)</td><td>Start device authorization; returns <code>device_code</code>, <code>user_code</code>, and verification URLs</td></tr>
-                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/device/token</code></td><td>Public (API enabled + Redis)</td><td>Poll for approval; returns <code>api_key</code> once when approved</td></tr>
+                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/device/code</code></td><td>Public (API enabled)</td><td>Start device authorization; returns <code>device_code</code>, <code>user_code</code>, and verification URLs</td></tr>
+                            <tr><td><span class="badge bg-primary">POST</span></td><td><code>/api/v2/auth/device/token</code></td><td>Public (API enabled)</td><td>Poll for approval; returns <code>api_key</code> once when approved</td></tr>
                             <tr><td><span class="badge bg-success">GET</span></td><td><code>/auth/device?user_code=…</code></td><td>Browser session (optional)</td><td>Approve or deny the request in the browser; returns to the app via <code>redirect_uri</code> when set</td></tr>
                         </tbody>
                     </table>
@@ -458,14 +473,14 @@ Content-Type: application/json
                             <tr><td>405</td><td><code>method_not_allowed</code></td><td>HTTP method not supported for this path</td></tr>
                             <tr><td>409</td><td><code>name_conflict</code> / <code>limit_reached</code></td><td>Saved view name or per-user limit conflict</td></tr>
                             <tr><td>429</td><td><code>rate_limit_exceeded</code></td><td>Too many requests (see <code>Retry-After</code> header)</td></tr>
-                            <tr><td>503</td><td><code>api_unavailable</code></td><td>Redis unavailable</td></tr>
+                            <tr><td>503</td><td><code>api_unavailable</code></td><td>State store (Redis or Postgres) unavailable</td></tr>
                             <tr><td>500</td><td><code>internal_error</code></td><td>Unexpected server error</td></tr>
                         </tbody>
                     </table>
 
                     <h2 id="rate-limits" class="h4 mt-4">Rate limits</h2>
                     <p>
-                        Limits apply per user using independent token buckets in Redis
+                        Limits apply per user using independent token buckets in the state store
                         (reads and writes do not share a budget):
                     </p>
                     <p class="fw-semibold mb-1">External API (Bearer API key)</p>
@@ -785,7 +800,7 @@ Content-Type: application/json
                             <tr><td><code>due_date</code>, <code>created_date</code>, <code>modified_date</code>, <code>completed_date</code>, <code>status_changed_date</code></td><td><code>between</code> (value <code>[from, to]</code>, both included), comparisons, <code>is_empty</code>, <code>is_not_empty</code></td><td><code>YYYY-MM-DD</code> or <code>@today</code>, <code>@start_of_week</code>, <code>@end_of_week</code>, <code>@start_of_month</code>, <code>@start_of_year</code>, each with an optional <code>+N</code>/<code>-N</code> days</td></tr>
                             <tr><td><code>completed</code>, <code>favorite</code>, <code>is_subtask</code>, <code>has_subtasks</code></td><td><code>=</code>, <code>&lt;&gt;</code></td><td><code>true</code> or <code>false</code></td></tr>
                             <tr><td><code>project</code></td><td><code>=</code> <code>&lt;&gt;</code> <code>in</code> <code>not_in</code> <code>is_empty</code> <code>is_not_empty</code></td><td>Project IDs (<code>is_empty</code> = no project)</td></tr>
-                            <tr><td><code>claimed_by</code>, <code>created_by</code></td><td>Same as project</td><td>User IDs or <code>@me</code></td></tr>
+                            <tr><td><code>claimed_by</code>, <code>reviewer</code>, <code>created_by</code></td><td>Same as project</td><td>User IDs or <code>@me</code></td></tr>
                             <tr><td><code>sprint</code></td><td>Same as project</td><td>Sprint IDs or <code>@current_sprint</code></td></tr>
                             <tr><td><code>workflow_status</code></td><td>Same as project</td><td>Status names, matched across projects</td></tr>
                             <tr><td><code>tags</code></td><td><code>in</code> (has any), <code>not_in</code> (has none), <code>is_empty</code>, <code>is_not_empty</code></td><td>Tag names</td></tr>

@@ -53,14 +53,15 @@ func taskToCSVRow(t tasks.Task) []string {
 	}
 	return []string{
 		strconv.Itoa(t.ID),
-		t.Title,
-		t.Description,
+		// User-entered text is escaped so spreadsheets don't run it as a formula.
+		csvSafe(t.Title),
+		csvSafe(t.Description),
 		strconv.FormatBool(t.Completed),
 		t.DueDate,
-		t.ProjectName,
+		csvSafe(t.ProjectName),
 		strconv.Itoa(t.Priority),
 		strconv.Itoa(t.Position),
-		strings.Join(tagNames, ";"),
+		csvSafe(strings.Join(tagNames, ";")),
 		t.DateCreated,
 		t.DateModified,
 	}

@@ -135,7 +135,6 @@ func userTimezone(userID int) string {
 
 // SetTaskRecurrence attaches, replaces, or (in == nil) clears a task's repeat rule.
 func SetTaskRecurrence(ctx context.Context, userID, taskID int, in *RecurrenceInput) (*storage.TaskRecurrence, error) {
-	_ = ctx
 	if err := requireTaskPermOnTask(taskID, userID, storage.PermTasksEdit); err != nil {
 		return nil, err
 	}
@@ -154,7 +153,7 @@ func SetTaskRecurrence(ctx context.Context, userID, taskID int, in *RecurrenceIn
 			return nil, err
 		}
 		if removed {
-			_ = storage.LogTaskEvent(taskID, userID, "recurrence_cleared", nil)
+			logTaskEvent(ctx, taskID, userID, "recurrence_cleared", nil)
 			live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
 		}
 		return nil, nil
@@ -194,7 +193,7 @@ func SetTaskRecurrence(ctx context.Context, userID, taskID int, in *RecurrenceIn
 	if err := storage.SaveTaskRecurrence(rec); err != nil {
 		return nil, err
 	}
-	_ = storage.LogTaskEvent(taskID, userID, "recurrence_set", map[string]interface{}{"summary": rule.Summary()})
+	logTaskEvent(ctx, taskID, userID, "recurrence_set", map[string]interface{}{"summary": rule.Summary()})
 	live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
 	return storage.GetTaskRecurrence(taskID)
 }
@@ -257,9 +256,11 @@ func GetTaskRecurrenceDetail(ctx context.Context, userID, taskID int) (*TaskRecu
 // afterCompletionChanged runs the side effects of a task's completed flag
 // flipping: outbound hooks, then recurrence (spawn on complete, roll back an
 // accidental spawn on reopen). Every completion path funnels through here.
-func afterCompletionChanged(userID, taskID int, completed bool) {
-	dispatchCompletedHook(userID, taskID, completed)
-	notifyWatchersCompletion(userID, taskID, completed)
+//
+// ctx marks the hook and notifications when a local AI agent made the change.
+func afterCompletionChanged(ctx context.Context, userID, taskID int, completed bool) {
+	dispatchCompletedHook(ctx, userID, taskID, completed)
+	notifyWatchersCompletion(userID, taskID, completed, actorVia(ctx))
 	if completed {
 		if _, err := SpawnNextOccurrence(context.Background(), userID, taskID); err != nil {
 			log.Printf("recurrence: spawn after completing task %d: %v", taskID, err)
@@ -312,19 +313,19 @@ func SpawnNextOccurrence(ctx context.Context, actorID, taskID int) (int, error) 
 	nextDue := next.Format(recurrence.DateLayout)
 
 	in := CreateTaskInput{
-		Title:          src.Title,
-		Description:    src.Description,
-		DueDate:        nextDue,
-		Priority:       src.Priority,
-		EstimatePoints: nil,
-		TagIDs:         copyableTagIDs(taskID),
-		Fields:         copyableFieldValues(taskID),
+		Title:         src.Title,
+		Description:   src.Description,
+		DueDate:       nextDue,
+		Priority:      src.Priority,
+		EstimateHours: nil,
+		TagIDs:        copyableTagIDs(taskID),
+		Fields:        copyableFieldValues(taskID),
 	}
 	if src.ProjectID > 0 {
 		pid := src.ProjectID
 		in.ProjectID = &pid
 		if mode, err := storage.GetProjectWorkflowMode(src.ProjectID); err == nil && mode == storage.WorkflowKanban {
-			in.EstimatePoints = src.EstimatePoints
+			in.EstimateHours = src.EstimateHours
 		}
 	}
 

@@ -38,18 +38,38 @@ type CreateTaskInput struct {
 	Title       string
 	Description string
 	DueDate     string
+	// StartDate is YYYY-MM-DD or "" for none; it must not be after DueDate.
+	StartDate string
 	// ProjectID: nil = omit column (no project); &0 = no project; &n = assign project n.
 	// Ignored when ParentID is set (project is copied from parent).
 	ProjectID *int
 	// ParentID: nil = root; &n = nest under root task n.
-	ParentID       *int
-	Priority       int
-	Completed      bool
-	TagIDs         []int
-	StatusID       *int
-	EstimatePoints *int
-	SprintID       *int
-	Fields         map[string]json.RawMessage
+	ParentID      *int
+	Priority      int
+	Completed     bool
+	TagIDs        []int
+	StatusID      *int
+	EstimateHours *float64
+	// Refinement: nil = project default; "" = unset; otherwise a storage.Refinement* state.
+	Refinement *string
+	SprintID   *int
+	Fields     map[string]json.RawMessage
+	// AfterInsert, if set, runs once the task is saved and before anyone is
+	// told about it (events, notifications, extensions). If it fails, the new
+	// task is removed and CreateTask returns the error.
+	AfterInsert func(taskID int) error
+}
+
+// runAfterInsert calls in.AfterInsert, removing the task if it fails.
+func runAfterInsert(ctx context.Context, pool *pgxpool.Pool, taskID int, in CreateTaskInput) error {
+	if in.AfterInsert == nil {
+		return nil
+	}
+	if err := in.AfterInsert(taskID); err != nil {
+		_, _ = pool.Exec(context.WithoutCancel(ctx), `DELETE FROM tasks WHERE id = $1`, taskID)
+		return err
+	}
+	return nil
 }
 
 // UpdateTaskInput is a partial update. Nil pointer fields are left unchanged.
@@ -58,6 +78,8 @@ type UpdateTaskInput struct {
 	Description *string
 	DueDate     *string
 	ClearDue    bool
+	// StartDate: nil = leave; "" = clear; YYYY-MM-DD = set.
+	StartDate *string
 	// ProjectID: nil = leave; non-nil with *nil or 0 = clear; non-nil with id = set.
 	ProjectID **int
 	// ParentID: nil = leave; non-nil with *nil or 0 = promote to root; non-nil with id = nest.
@@ -67,12 +89,70 @@ type UpdateTaskInput struct {
 	TagIDs    *[]int
 	// StatusID: nil = leave; non-nil with *nil or 0 = reject on kanban; non-nil with id = set.
 	StatusID **int
-	// EstimatePoints: nil = leave; non-nil with *nil = clear; non-nil with value = set.
-	EstimatePoints **int
+	// EstimateHours: nil = leave; non-nil with *nil = clear; non-nil with value = set (quarter hours).
+	EstimateHours **float64
+	// Refinement: nil = leave; "" = clear; otherwise a storage.Refinement* state.
+	Refinement *string
 	// SprintID: nil = leave; non-nil with *nil or 0 = clear; non-nil with id = set.
 	SprintID **int
 	// Fields: nil = leave; non-nil map merges (JSON null clears a key).
 	Fields map[string]json.RawMessage
+	// ExpectedVersion: nil = no check; otherwise the tasks.version the caller
+	// edited from. If the task has changed since, nothing is written and
+	// UpdateTask returns ErrStaleTask.
+	ExpectedVersion *int
+}
+
+// ErrStaleTask is the conflict returned when a task changed after the caller
+// loaded it, so saving would overwrite someone else's edit.
+var ErrStaleTask = fmt.Errorf("%w: this task was changed somewhere else since you opened it", ErrConflict)
+
+// taskEditLockSpace namespaces the advisory locks taken by lockTaskEdit ('task').
+const taskEditLockSpace = 0x7461736b
+
+// lockTaskEdit serializes version-checked edits of one task, so two saves
+// made from the same version cannot both pass the check. The lock is held on
+// its own connection until unlock is called.
+func lockTaskEdit(ctx context.Context, taskID int) (unlock func(), err error) {
+	pool, err := storage.OpenDatabase()
+	if err != nil {
+		return nil, err
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, $2)`, taskEditLockSpace, taskID); err != nil {
+		conn.Release()
+		return nil, err
+	}
+	return func() {
+		_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1, $2)`, taskEditLockSpace, taskID)
+		conn.Release()
+	}, nil
+}
+
+// LockTaskAtVersion checks that taskID is still at expected and, if so,
+// returns with the task's edit lock held; call unlock once the write is done.
+// The caller must already have checked access to the task.
+func LockTaskAtVersion(ctx context.Context, taskID, expected int) (unlock func(), err error) {
+	unlock, err = lockTaskEdit(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	current, err := storage.GetTaskVersion(taskID)
+	if err != nil {
+		unlock()
+		if errors.Is(err, storage.ErrTaskNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if current != expected {
+		unlock()
+		return nil, ErrStaleTask
+	}
+	return unlock, nil
 }
 
 // UpdateResult summarizes what changed for audit logging in handlers.
@@ -107,12 +187,22 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 	if in.Priority < 0 || in.Priority > 3 {
 		return 0, fmt.Errorf("%w: priority must be 0-3", ErrValidation)
 	}
-	if in.EstimatePoints != nil {
-		if *in.EstimatePoints < 0 || *in.EstimatePoints > storage.MaxEstimatePoints {
-			return 0, fmt.Errorf("%w: estimate_points must be 0-%d", ErrValidation, storage.MaxEstimatePoints)
+	if in.EstimateHours != nil {
+		if err := ValidateEstimateHours(*in.EstimateHours); err != nil {
+			return 0, err
 		}
 	}
+	if in.Refinement != nil && !storage.ValidRefinementState(*in.Refinement) {
+		return 0, ErrInvalidRefinement
+	}
 	dueDate := strings.TrimSpace(in.DueDate)
+	startDate, err := normalizeStartDate(in.StartDate)
+	if err != nil {
+		return 0, err
+	}
+	if err := checkStartBeforeDue(startDate, dueDate); err != nil {
+		return 0, err
+	}
 
 	pool, err := storage.OpenDatabase()
 	if err != nil {
@@ -139,6 +229,9 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 		if parentProj.Valid {
 			projectArg = int(parentProj.Int64)
 		}
+		if err := precheckCreateWorkflow(userID, projectArg, in); err != nil {
+			return 0, err
+		}
 		var nextPos int
 		if err := pool.QueryRow(ctx,
 			`SELECT COALESCE(MAX(position),0) + 1 FROM tasks WHERE parent_id = $1`,
@@ -164,12 +257,15 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 		if err := applyCreateFields(newID, userID, projectArg, in.Fields); err != nil {
 			return 0, err
 		}
-		_ = storage.LogTaskEvent(newID, userID, "created", map[string]interface{}{"parent_id": *in.ParentID})
+		if err := runAfterInsert(ctx, pool, newID, in); err != nil {
+			return 0, err
+		}
+		logTaskEvent(ctx, newID, userID, "created", map[string]interface{}{"parent_id": *in.ParentID})
 		autoWatchTask(userID, newID)
 		if pid, ok := projectArg.(int); ok && pid > 0 {
-			NotifyProjectMembersTaskCreated(newID, userID, pid, title)
+			NotifyProjectMembersTaskCreated(newID, userID, pid, title, actorVia(ctx))
 		}
-		live.AfterTaskChange(userID, newID, live.TypeTaskCreated)
+		live.AfterTaskChangeMeta(userID, newID, live.TypeTaskCreated, viaHookMeta(ctx, nil))
 		return newID, nil
 	}
 
@@ -184,6 +280,10 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 			return 0, fmt.Errorf("%w: invalid project_id", ErrValidation)
 		}
 		projectArg = *in.ProjectID
+	}
+
+	if err := precheckCreateWorkflow(userID, projectArg, in); err != nil {
+		return 0, err
 	}
 
 	var nextPos int
@@ -206,6 +306,11 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 	if err := applyCreateWorkflow(newID, projectArg, userID, in); err != nil {
 		return 0, err
 	}
+	if startDate != "" {
+		if err := storage.SetTaskStartDate(newID, startDate); err != nil {
+			return 0, err
+		}
+	}
 
 	if len(in.TagIDs) > 0 {
 		if err := storage.SetTaskTags(newID, userID, in.TagIDs); err != nil {
@@ -215,13 +320,49 @@ func CreateTask(ctx context.Context, userID int, in CreateTaskInput) (int, error
 	if err := applyCreateFields(newID, userID, projectArg, in.Fields); err != nil {
 		return 0, err
 	}
-	_ = storage.LogTaskEvent(newID, userID, "created", nil)
+	if err := runAfterInsert(ctx, pool, newID, in); err != nil {
+		return 0, err
+	}
+	logTaskEvent(ctx, newID, userID, "created", nil)
 	autoWatchTask(userID, newID)
 	if pid, ok := projectArg.(int); ok && pid > 0 {
-		NotifyProjectMembersTaskCreated(newID, userID, pid, title)
+		NotifyProjectMembersTaskCreated(newID, userID, pid, title, actorVia(ctx))
 	}
-	live.AfterTaskChange(userID, newID, live.TypeTaskCreated)
+	live.AfterTaskChangeMeta(userID, newID, live.TypeTaskCreated, viaHookMeta(ctx, nil))
 	return newID, nil
+}
+
+// precheckCreateWorkflow applies the status and sprint permissions UpdateTask
+// enforces to the status_id and sprint_id a new task is created with. It runs
+// before the INSERT, so a refused create leaves no task behind.
+func precheckCreateWorkflow(userID int, projectArg interface{}, in CreateTaskInput) error {
+	projectID, _ := projectArg.(int)
+	if projectID <= 0 {
+		return nil
+	}
+	wantsStatus := in.StatusID != nil && *in.StatusID > 0
+	wantsSprint := in.SprintID != nil && *in.SprintID > 0
+	if !wantsStatus && !wantsSprint {
+		return nil
+	}
+	proj, err := storage.GetAccessibleProjectByID(projectID, userID)
+	if err != nil {
+		return ErrNotFound
+	}
+	if wantsStatus {
+		if err := denyMissingTaskPerm(projectID, proj.Role, storage.PermTasksStatus); err != nil {
+			return err
+		}
+		if err := CanMoveTaskStatus(projectID, userID, proj.Role, 0, *in.StatusID); err != nil {
+			return err
+		}
+	}
+	if wantsSprint {
+		if err := denyMissingTaskPerm(projectID, proj.Role, storage.PermTasksSprint); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func applyCreateWorkflow(taskID int, projectArg interface{}, userID int, in CreateTaskInput) error {
@@ -232,9 +373,10 @@ func applyCreateWorkflow(taskID int, projectArg interface{}, userID int, in Crea
 	case int64:
 		projectID = int(v)
 	}
+	explicitRefinement := in.Refinement != nil && *in.Refinement != ""
 	if projectID <= 0 {
-		if in.StatusID != nil || in.EstimatePoints != nil || in.SprintID != nil {
-			return fmt.Errorf("%w: status, estimates, and sprints require a kanban project", ErrValidation)
+		if in.StatusID != nil || in.EstimateHours != nil || in.SprintID != nil || explicitRefinement {
+			return fmt.Errorf("%w: status, estimates, refinement, and sprints require a kanban project", ErrValidation)
 		}
 		return nil
 	}
@@ -243,7 +385,7 @@ func applyCreateWorkflow(taskID int, projectArg interface{}, userID int, in Crea
 		return err
 	}
 	if mode != storage.WorkflowKanban {
-		if in.StatusID != nil || in.EstimatePoints != nil || in.SprintID != nil {
+		if in.StatusID != nil || in.EstimateHours != nil || in.SprintID != nil || explicitRefinement {
 			return fmt.Errorf("%w: status, estimates, and sprints require a kanban project", ErrValidation)
 		}
 		return nil
@@ -259,10 +401,13 @@ func applyCreateWorkflow(taskID int, projectArg interface{}, userID int, in Crea
 			return err
 		}
 	}
-	if in.EstimatePoints != nil {
-		if err := storage.SetTaskEstimatePoints(taskID, in.EstimatePoints); err != nil {
+	if in.EstimateHours != nil {
+		if err := storage.SetTaskEstimateHours(taskID, in.EstimateHours); err != nil {
 			return err
 		}
+	}
+	if err := applyCreateRefinement(taskID, projectID, in.Refinement); err != nil {
+		return err
 	}
 	explicitSprint := in.SprintID != nil
 	sprintID := in.SprintID
@@ -351,8 +496,8 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 	_ = ownerID
 
 	needed := map[string]bool{}
-	if in.Title != nil || in.Description != nil || in.DueDate != nil || in.ClearDue || in.Priority != nil ||
-		in.ParentID != nil || in.TagIDs != nil || in.EstimatePoints != nil || len(in.Fields) > 0 {
+	if in.Title != nil || in.Description != nil || in.DueDate != nil || in.ClearDue || in.StartDate != nil || in.Priority != nil ||
+		in.ParentID != nil || in.TagIDs != nil || in.EstimateHours != nil || in.Refinement != nil || len(in.Fields) > 0 {
 		needed[storage.PermTasksEdit] = true
 	}
 	if in.Completed != nil {
@@ -392,17 +537,28 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		}
 	}
 
+	if in.ExpectedVersion != nil {
+		unlock, err := LockTaskAtVersion(ctx, taskID, *in.ExpectedVersion)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+	}
+
 	var title, description, dueDate string
 	var completed, favorite bool
 	var priority int
 	var projectID, parentID, statusID sql.NullInt64
-	var estimatePoints sql.NullInt64
+	var estimateHours sql.NullFloat64
+	var refinement string
 	var sprintID sql.NullInt64
+	var startDate string
 	err = pool.QueryRow(ctx,
 		`SELECT title, description, COALESCE(CAST(due_date AS TEXT), ''), completed,
-		 COALESCE(priority,0), COALESCE(is_favorite,false), project_id, parent_id, status_id, estimate_points, sprint_id
+		 COALESCE(priority,0), COALESCE(is_favorite,false), project_id, parent_id, status_id, estimate_hours, sprint_id,
+		 COALESCE(CAST(start_date AS TEXT), ''), COALESCE(refinement_state, '')
 		 FROM tasks WHERE id = $1`,
-		taskID).Scan(&title, &description, &dueDate, &completed, &priority, &favorite, &projectID, &parentID, &statusID, &estimatePoints, &sprintID)
+		taskID).Scan(&title, &description, &dueDate, &completed, &priority, &favorite, &projectID, &parentID, &statusID, &estimateHours, &sprintID, &startDate, &refinement)
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +569,8 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 	oldDescription := description
 	oldPriority := priority
 	oldParentID := parentID
-	oldEstimate := estimatePoints
+	oldEstimate := estimateHours
+	oldRefinement := refinement
 	statusTouched := false
 	completedTouched := in.Completed != nil
 	originalProjectID := projectID
@@ -448,6 +605,19 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		dueDate = ""
 	} else if in.DueDate != nil {
 		dueDate = strings.TrimSpace(*in.DueDate)
+	}
+	oldStartDate := startDate
+	if in.StartDate != nil {
+		s, err := normalizeStartDate(*in.StartDate)
+		if err != nil {
+			return nil, err
+		}
+		startDate = s
+	}
+	if in.StartDate != nil || dueDate != oldDueDate {
+		if err := checkStartBeforeDue(startDate, dueDate); err != nil {
+			return nil, err
+		}
 	}
 
 	newParentID := parentID
@@ -510,6 +680,23 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		return nil, fmt.Errorf("%w: subtasks cannot be favorites", ErrValidation)
 	}
 
+	// Status gates must pass before anything is written: the UPDATE below
+	// already saves completed, and there's no transaction to roll it back.
+	if sameNullInt64(originalProjectID, newProjectID) {
+		if err := precheckStatusGates(userID, writeRole, nullInt(newProjectID), statusID, in, completedTouched && oldCompleted != completed, completed); err != nil {
+			return nil, err
+		}
+	} else if newProjectID.Valid {
+		// Moving into another project: its gates apply to the status the task
+		// lands in, judged by the caller's role there. The task enters from no
+		// status of that project, so only entry gates can refuse it.
+		if target, err := storage.GetAccessibleProjectByID(int(newProjectID.Int64), userID); err == nil {
+			if err := precheckStatusGates(userID, target.Role, target.ID, sql.NullInt64{}, in, completedTouched && oldCompleted != completed, completed); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	if dueDate == "" {
 		_, err = pool.Exec(ctx,
 			`UPDATE tasks SET title=$1, description=$2, completed=$3, priority=$4, is_favorite=$5,
@@ -525,6 +712,12 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		return nil, err
 	}
 
+	if startDate != oldStartDate {
+		if err := storage.SetTaskStartDate(taskID, startDate); err != nil {
+			return nil, err
+		}
+		logStartDateChange(taskID, userID, oldStartDate, startDate)
+	}
 	logTaskFieldChanges(ctx, pool, taskID, userID, oldTitle, title, result.OldPriority, priority, oldDueDate, dueDate, oldParentID, newParentID)
 	if newParentID.Valid && !oldParentID.Valid {
 		// Only root tasks repeat; nesting a recurring task ends its series.
@@ -633,34 +826,45 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		}
 	}
 
-	if in.EstimatePoints != nil {
-		if effectiveProjectID <= 0 {
-			return nil, fmt.Errorf("%w: estimates require a kanban project", ErrValidation)
-		}
-		mode, err := storage.GetProjectWorkflowMode(effectiveProjectID)
-		if err != nil {
+	newEstimate := oldEstimate
+	if in.EstimateHours != nil {
+		if err := requireKanbanProject(effectiveProjectID, "estimates"); err != nil {
 			return nil, err
 		}
-		if mode != storage.WorkflowKanban {
-			return nil, fmt.Errorf("%w: estimates require a kanban project", ErrValidation)
-		}
-		var newEstimate sql.NullInt64
-		if *in.EstimatePoints == nil {
-			if err := storage.SetTaskEstimatePoints(taskID, nil); err != nil {
+		newEstimate = sql.NullFloat64{}
+		if *in.EstimateHours != nil {
+			h := **in.EstimateHours
+			if err := ValidateEstimateHours(h); err != nil {
 				return nil, err
 			}
-		} else {
-			pts := **in.EstimatePoints
-			if pts < 0 || pts > storage.MaxEstimatePoints {
-				return nil, fmt.Errorf("%w: estimate_points must be 0-%d", ErrValidation, storage.MaxEstimatePoints)
-			}
-			if err := storage.SetTaskEstimatePoints(taskID, &pts); err != nil {
+			newEstimate = sql.NullFloat64{Float64: h, Valid: true}
+		}
+		// Always write: it also drops a legacy point value behind an unchanged derived estimate.
+		if err := storage.SetTaskEstimateHours(taskID, *in.EstimateHours); err != nil {
+			return nil, err
+		}
+		if !sameNullFloat64(oldEstimate, newEstimate) {
+			logTaskEvent(ctx, taskID, userID, "estimate_changed", estimateChangeMetadata(oldEstimate, newEstimate))
+		}
+	}
+
+	newRefinement := oldRefinement
+	if in.Refinement != nil {
+		next := *in.Refinement
+		if !storage.ValidRefinementState(next) {
+			return nil, ErrInvalidRefinement
+		}
+		if next != "" {
+			if err := requireRefinementEnabled(effectiveProjectID); err != nil {
 				return nil, err
 			}
-			newEstimate = sql.NullInt64{Int64: int64(pts), Valid: true}
 		}
-		if !sameNullInt64(oldEstimate, newEstimate) {
-			_ = storage.LogTaskEvent(taskID, userID, "estimate_changed", estimateChangeMetadata(oldEstimate, newEstimate))
+		if next != oldRefinement {
+			if err := storage.SetTaskRefinementState(taskID, next); err != nil {
+				return nil, err
+			}
+			newRefinement = next
+			logTaskEvent(ctx, taskID, userID, "refinement_changed", map[string]interface{}{"from": oldRefinement, "to": next})
 		}
 	}
 
@@ -698,7 +902,7 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 			return nil, fmt.Errorf("%w: %s", ErrValidation, err.Error())
 		}
 		if afterTags, err := storage.GetTagsForTask(taskID); err == nil {
-			logTagChanges(taskID, userID, beforeTags, afterTags)
+			logTagChanges(ctx, taskID, userID, beforeTags, afterTags)
 			tagsChanged = !sameTagSet(beforeTags, afterTags)
 			tagIDsBefore, tagIDsAfter = tagIDList(beforeTags), tagIDList(afterTags)
 		} else {
@@ -726,21 +930,21 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 
 	if (completedTouched || statusTouched) && oldCompleted != completed {
 		if completed {
-			_ = storage.LogTaskEvent(taskID, userID, "completed", nil)
+			logTaskEvent(ctx, taskID, userID, "completed", nil)
 		} else {
-			_ = storage.LogTaskEvent(taskID, userID, "reopened", nil)
+			logTaskEvent(ctx, taskID, userID, "reopened", nil)
 		}
 		go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
-		afterCompletionChanged(userID, taskID, completed)
+		afterCompletionChanged(ctx, userID, taskID, completed)
 	}
 	if statusTouched && newStatusID != oldStatusID {
-		_ = storage.LogTaskEvent(taskID, userID, "status_changed", statusChangeMetadata(effectiveProjectID, oldStatusID, newStatusID))
+		logTaskEvent(ctx, taskID, userID, "status_changed", statusChangeMetadata(effectiveProjectID, oldStatusID, newStatusID))
 		if oldCompleted == completed {
 			go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
 		}
 	}
 	if newSprintID != oldSprintID {
-		_ = storage.LogTaskEvent(taskID, userID, "sprint_changed", sprintChangeMetadata(effectiveProjectID, oldSprintID, newSprintID))
+		logTaskEvent(ctx, taskID, userID, "sprint_changed", sprintChangeMetadata(effectiveProjectID, oldSprintID, newSprintID))
 	}
 
 	result.NewPriority = priority
@@ -752,27 +956,20 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 	titleChanged := oldTitle != title
 	descriptionChanged := oldDescription != description
 	parentChanged := !sameNullInt64(oldParentID, newParentID)
-	newEstimate := oldEstimate
-	if in.EstimatePoints != nil {
-		if *in.EstimatePoints == nil {
-			newEstimate = sql.NullInt64{}
-		} else {
-			newEstimate = sql.NullInt64{Int64: int64(**in.EstimatePoints), Valid: true}
-		}
-	}
-	estimateChanged := !sameNullInt64(oldEstimate, newEstimate)
+	estimateChanged := !sameNullFloat64(oldEstimate, newEstimate)
+	refinementChanged := oldRefinement != newRefinement
 	completedChanged := oldCompleted != completed
 	statusChanged := statusTouched && newStatusID != oldStatusID
 	if statusChanged && !completedChanged {
 		_, to := statusHookNames(effectiveProjectID, oldStatusID, newStatusID)
-		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Status → "+to+": "+title, "")
+		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Status → "+to+": "+title, "", actorVia(ctx))
 	}
 	if dueChanged {
 		body := "Due date cleared"
 		if dueDate != "" {
 			body = "Due " + dueDate
 		}
-		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Due date changed: "+title, body)
+		notifyTaskWatchers(userID, taskID, NotificationTaskActivity, "Due date changed: "+title, body, actorVia(ctx))
 	}
 
 	changed := make([]string, 0, 10)
@@ -800,6 +997,9 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 	if dueChanged {
 		appendChange("due_date", oldDueDate, dueDate)
 	}
+	if startDate != oldStartDate {
+		appendChange("start_date", oldStartDate, startDate)
+	}
 	if projectChanged {
 		appendChange("project", strconv.Itoa(result.OldProjectID), strconv.Itoa(effectiveProjectID))
 	}
@@ -813,11 +1013,14 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		appendChange("parent", strconv.Itoa(nullInt(oldParentID)), strconv.Itoa(nullInt(newParentID)))
 	}
 	if estimateChanged {
-		appendChange("estimate", strconv.Itoa(nullInt(oldEstimate)), strconv.Itoa(nullInt(newEstimate)))
+		appendChange("estimate", formatNullHours(oldEstimate), formatNullHours(newEstimate))
+	}
+	if refinementChanged {
+		appendChange("refinement", oldRefinement, newRefinement)
 	}
 	changed = append(changed, fieldKeys...)
 
-	hookMeta := &live.TaskHookMeta{Changed: changed, FieldChanges: fieldChanges}
+	hookMeta := viaHookMeta(ctx, &live.TaskHookMeta{Changed: changed, FieldChanges: fieldChanges})
 	if statusChanged {
 		from, to := statusHookNames(effectiveProjectID, oldStatusID, newStatusID)
 		hookMeta.StatusChanged = true
@@ -869,29 +1072,29 @@ func UpdateTask(ctx context.Context, userID, taskID int, in UpdateTaskInput) (*U
 		residualMeta.StatusChanged = hookMeta.StatusChanged
 		residualMeta.OldStatus = hookMeta.OldStatus
 		residualMeta.NewStatus = hookMeta.NewStatus
-		live.DispatchHook(userID, taskID, live.TypeTaskUpdated, residualMeta)
+		live.DispatchHook(userID, taskID, live.TypeTaskUpdated, viaHookMeta(ctx, residualMeta))
 	}
 	return result, nil
 }
 
 func logTaskFieldChanges(ctx context.Context, pool *pgxpool.Pool, taskID, userID int, oldTitle, newTitle string, oldPriority, newPriority int, oldDueDate, newDueDate string, oldParentID, newParentID sql.NullInt64) {
 	if oldTitle != newTitle {
-		_ = storage.LogTaskEvent(taskID, userID, "title_changed", map[string]interface{}{
+		logTaskEvent(ctx, taskID, userID, "title_changed", map[string]interface{}{
 			"from": oldTitle,
 			"to":   newTitle,
 		})
 	}
 	if oldPriority != newPriority {
-		_ = storage.LogTaskEvent(taskID, userID, "priority_changed", map[string]interface{}{
+		logTaskEvent(ctx, taskID, userID, "priority_changed", map[string]interface{}{
 			"from": priorityEventLabel(oldPriority),
 			"to":   priorityEventLabel(newPriority),
 		})
 	}
 	if oldDueDate != newDueDate {
-		_ = storage.LogTaskEvent(taskID, userID, "due_date_changed", dueDateChangeMetadata(oldDueDate, newDueDate))
+		logTaskEvent(ctx, taskID, userID, "due_date_changed", dueDateChangeMetadata(oldDueDate, newDueDate))
 	}
 	if !sameNullInt64(oldParentID, newParentID) {
-		_ = storage.LogTaskEvent(taskID, userID, "parent_changed", parentChangeMetadata(ctx, pool, oldParentID, newParentID))
+		logTaskEvent(ctx, taskID, userID, "parent_changed", parentChangeMetadata(ctx, pool, oldParentID, newParentID))
 	}
 }
 
@@ -906,13 +1109,14 @@ func dueDateChangeMetadata(from, to string) map[string]interface{} {
 	return meta
 }
 
-func estimateChangeMetadata(from, to sql.NullInt64) map[string]interface{} {
-	meta := map[string]interface{}{}
+// estimateChangeMetadata records hours; unit distinguishes these from older point-based entries.
+func estimateChangeMetadata(from, to sql.NullFloat64) map[string]interface{} {
+	meta := map[string]interface{}{"unit": "hours"}
 	if from.Valid {
-		meta["from"] = int(from.Int64)
+		meta["from"] = from.Float64
 	}
 	if to.Valid {
-		meta["to"] = int(to.Int64)
+		meta["to"] = to.Float64
 	}
 	return meta
 }
@@ -957,17 +1161,17 @@ func priorityEventLabel(p int) string {
 	}
 }
 
-func logTagChanges(taskID, userID int, before, after []storage.Tag) {
+func logTagChanges(ctx context.Context, taskID, userID int, before, after []storage.Tag) {
 	beforeMap := tagActivityMap(before)
 	afterMap := tagActivityMap(after)
 	for key, t := range afterMap {
 		if _, ok := beforeMap[key]; !ok {
-			_ = storage.LogTaskEvent(taskID, userID, "tag_added", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
+			logTaskEvent(ctx, taskID, userID, "tag_added", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
 		}
 	}
 	for key, t := range beforeMap {
 		if _, ok := afterMap[key]; !ok {
-			_ = storage.LogTaskEvent(taskID, userID, "tag_removed", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
+			logTaskEvent(ctx, taskID, userID, "tag_removed", map[string]interface{}{"tag": t.Name, "tag_id": t.ID})
 		}
 	}
 }
@@ -1205,7 +1409,7 @@ func SetTaskCompleted(ctx context.Context, userID, taskID int, completed bool) e
 			go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
 			live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
 			if oldCompleted != completed {
-				afterCompletionChanged(userID, taskID, completed)
+				afterCompletionChanged(ctx, userID, taskID, completed)
 			}
 			return nil
 		}
@@ -1228,20 +1432,20 @@ func SetTaskCompleted(ctx context.Context, userID, taskID int, completed bool) e
 	go SyncGitHubIssueFromOrdrynState(context.Background(), userID, taskID, completed)
 	live.AfterTaskChangeLive(userID, taskID, live.TypeTaskUpdated)
 	if oldCompleted != completed {
-		afterCompletionChanged(userID, taskID, completed)
+		afterCompletionChanged(ctx, userID, taskID, completed)
 	}
 	return nil
 }
 
-func dispatchCompletedHook(userID, taskID int, completed bool) {
+func dispatchCompletedHook(ctx context.Context, userID, taskID int, completed bool) {
 	typ := live.TypeTaskReopened
 	if completed {
 		typ = live.TypeTaskCompleted
 	}
-	live.DispatchHook(userID, taskID, typ, &live.TaskHookMeta{
+	live.DispatchHook(userID, taskID, typ, viaHookMeta(ctx, &live.TaskHookMeta{
 		StatusChanged: true,
 		Changed:       []string{"status"},
-	})
+	}))
 }
 
 func lookupTaskCompleted(taskID int) (bool, error) {
@@ -1299,6 +1503,67 @@ func nullInt(v sql.NullInt64) int {
 	return 0
 }
 
+// RequireTaskEditable returns nil when userID may edit taskID's details: they
+// can see it, their project role allows editing, and the project isn't archived.
+// For writers that bypass UpdateTask (calendar import).
+func RequireTaskEditable(userID, taskID int) error {
+	canRead, writeRole, projectID, err := storage.CanUserAccessTask(taskID, userID)
+	if err != nil {
+		return err
+	}
+	if !canRead {
+		return ErrNotFound
+	}
+	if err := denyMissingTaskPerm(projectID, writeRole, storage.PermTasksEdit); err != nil {
+		return err
+	}
+	if projectID > 0 {
+		proj, err := storage.GetAccessibleProjectByID(projectID, userID)
+		if err != nil {
+			return ErrNotFound
+		}
+		if proj.Archived {
+			return fmt.Errorf("%w: the project is archived", ErrConflict)
+		}
+	}
+	return nil
+}
+
+// precheckStatusGates runs the same CanMoveTaskStatus checks UpdateTask applies
+// after its write, for a task staying in projectID, so a refused move fails
+// before the task row changes.
+func precheckStatusGates(userID int, writeRole string, projectID int, statusID sql.NullInt64, in UpdateTaskInput, completedChanged, completed bool) error {
+	if projectID <= 0 {
+		return nil
+	}
+	mode, err := storage.GetProjectWorkflowMode(projectID)
+	if err != nil || mode != storage.WorkflowKanban {
+		return err
+	}
+	from := 0
+	if statusID.Valid {
+		from = int(statusID.Int64)
+	}
+	if in.StatusID != nil {
+		if *in.StatusID == nil || **in.StatusID == 0 {
+			return nil // rejected as invalid later
+		}
+		return CanMoveTaskStatus(projectID, userID, writeRole, from, **in.StatusID)
+	}
+	if !completedChanged {
+		return nil
+	}
+	to := from
+	if completed {
+		if done, err := storage.GetDoneProjectStatus(projectID); err == nil && done != nil {
+			to = done.ID
+		}
+	} else if def, err := storage.GetDefaultProjectStatus(projectID); err == nil && def != nil {
+		to = def.ID
+	}
+	return CanMoveTaskStatus(projectID, userID, writeRole, from, to)
+}
+
 func sameNullInt64(a, b sql.NullInt64) bool {
 	if !a.Valid && !b.Valid {
 		return true
@@ -1350,6 +1615,12 @@ func ReparentChildren(ctx context.Context, userID, fromParent int, toParent *int
 	if err := denyMissingTaskPerm(projectID, writeRole, storage.PermTasksEdit); err != nil {
 		return err
 	}
+	// Reparenting is the first half of deleting fromParent. Check the delete
+	// permission now: otherwise someone who can't delete could still move every
+	// subtask out, and the delete that follows would fail with them already gone.
+	if err := denyMissingTaskPerm(projectID, writeRole, storage.PermTasksDelete); err != nil {
+		return err
+	}
 
 	if toParent != nil && *toParent > 0 {
 		if *toParent == fromParent {
@@ -1358,6 +1629,12 @@ func ReparentChildren(ctx context.Context, userID, fromParent int, toParent *int
 		parentProj, err := requireWritableRootParent(ctx, pool, userID, *toParent)
 		if err != nil {
 			return err
+		}
+		// Moving subtasks to another project (or out to a personal task) is a
+		// project move, which UpdateTask only allows to people who manage the project.
+		srcProj := sql.NullInt64{Int64: int64(projectID), Valid: projectID > 0}
+		if !sameNullInt64(srcProj, parentProj) && !storage.RoleCanManageProject(projectID, writeRole) {
+			return fmt.Errorf("%w: only the project owner can move subtasks to another project", ErrForbidden)
 		}
 		_, err = pool.Exec(ctx,
 			`UPDATE tasks SET parent_id = $1, project_id = $2, is_favorite = false,

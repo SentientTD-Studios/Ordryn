@@ -43,6 +43,7 @@ type ProjectWithAccess struct {
 	OrgManaged               bool
 	OrganizationName         string
 	Slug                     string
+	LocalAgentsEnabled       bool
 	CreatedAt                time.Time
 	UpdatedAt                time.Time
 }
@@ -320,7 +321,8 @@ const projectAccessSelectCols = `p.id, p.user_id, p.name, COALESCE(p.description
 		       COALESCE(p.position, 0), COALESCE(p.archived, false), COALESCE(p.backlog_name, 'Backlog'),
 		       COALESCE(p.backlog_description, ''), COALESCE(p.auto_create_next_sprint, false),
 		       p.auto_sprint_length_days, p.auto_sprint_lock_days_before, p.created_at, p.updated_at,
-		       p.organization_id, COALESCE(p.org_managed, false), COALESCE(o.name, ''), COALESCE(p.slug, '')`
+		       p.organization_id, COALESCE(p.org_managed, false), COALESCE(o.name, ''), COALESCE(p.slug, ''),
+		       p.local_agents_enabled`
 
 func scanProjectWithAccess(row interface{ Scan(dest ...any) error }, p *ProjectWithAccess) error {
 	var length, lock sql.NullInt32
@@ -328,7 +330,7 @@ func scanProjectWithAccess(row interface{ Scan(dest ...any) error }, p *ProjectW
 	if err := row.Scan(
 		&p.ID, &p.UserID, &p.Name, &p.Description, &p.WorkflowMode, &p.Position,
 		&p.Archived, &p.BacklogName, &p.BacklogDescription, &p.AutoCreateNextSprint, &length, &lock,
-		&p.CreatedAt, &p.UpdatedAt, &orgID, &p.OrgManaged, &p.OrganizationName, &p.Slug,
+		&p.CreatedAt, &p.UpdatedAt, &orgID, &p.OrgManaged, &p.OrganizationName, &p.Slug, &p.LocalAgentsEnabled,
 		&p.Role, &p.OwnerEmail, &p.OwnerUserName, &p.OwnerUserID,
 	); err != nil {
 		return err
@@ -385,6 +387,10 @@ func GetAccessibleProjects(userID int) ([]ProjectWithAccess, error) {
 	return out, nil
 }
 
+// ErrProjectNotFound marks the zero-rows case of GetAccessibleProjectByID so
+// callers can tell a missing or invisible project apart from a query failure.
+var ErrProjectNotFound = errors.New("project not found")
+
 // GetAccessibleProjectByID returns a project if the user is owner or member.
 func GetAccessibleProjectByID(projectID, userID int) (*ProjectWithAccess, error) {
 	pool, err := OpenDatabase()
@@ -406,7 +412,7 @@ func GetAccessibleProjectByID(projectID, userID int) (*ProjectWithAccess, error)
 		projectID, userID, IsSystemUser(userID)), &p)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("project not found")
+			return nil, ErrProjectNotFound
 		}
 		return nil, err
 	}
@@ -462,6 +468,9 @@ func UpsertProjectMember(projectID, userID int, role string) error {
 		INSERT INTO project_members (project_id, user_id, role) VALUES ($1, $2, $3)
 		ON CONFLICT (project_id, user_id) DO UPDATE SET role = EXCLUDED.role`,
 		projectID, userID, role)
+	if err == nil {
+		InvalidateLocalAgentAccess()
+	}
 	return err
 }
 
@@ -482,6 +491,7 @@ func RemoveProjectMember(projectID, userID int) error {
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("member not found or cannot remove owner")
 	}
+	InvalidateLocalAgentAccess()
 	return nil
 }
 
@@ -966,6 +976,22 @@ func TaskListVisibleCondition(alias, userParam string, projectFilter *int) strin
 	return TaskHomeVisibleCondition(alias, userParam)
 }
 
+// TaskProjectOpenSQL is true when the task has no project or userParam can
+// still open its project. AND it onto any query that picks tasks by their
+// creator (user_id), so people never keep seeing tasks of a project they left
+// or were removed from. Unaliased, it refers to tasks.
+func TaskProjectOpenSQL(alias, userParam string) string {
+	prefix := "tasks."
+	if alias != "" {
+		prefix = alias + "."
+	}
+	return fmt.Sprintf(`(%[1]sproject_id IS NULL OR EXISTS (
+		SELECT 1 FROM project_members pm_open WHERE pm_open.project_id = %[1]sproject_id AND pm_open.user_id = %[2]s
+	) OR EXISTS (
+		SELECT 1 FROM projects p_open WHERE p_open.id = %[1]sproject_id AND p_open.user_id = %[2]s
+	))`, prefix, userParam)
+}
+
 func taskVisibleCondition(alias, userParam string, writeRolesOnly bool) string {
 	// Default to tasks. when unaliased so EXISTS subqueries correlate to the
 	// outer tasks row (bare project_id would resolve to pm.project_id).
@@ -977,12 +1003,13 @@ func taskVisibleCondition(alias, userParam string, writeRolesOnly bool) string {
 	if writeRolesOnly {
 		memberRoleFilter = " AND pm.role <> 'viewer'"
 	}
-	// Trashed tasks are invisible everywhere except the trash itself.
-	return fmt.Sprintf(`(%sdeleted_at IS NULL AND (%suser_id = %s OR (%sproject_id IS NOT NULL AND EXISTS (
+	// Trashed tasks are invisible everywhere except the trash itself. Creating a
+	// task counts only while its creator can still open the task's project.
+	return fmt.Sprintf(`(%sdeleted_at IS NULL AND ((%suser_id = %s AND %s) OR (%sproject_id IS NOT NULL AND EXISTS (
 		SELECT 1 FROM project_members pm WHERE pm.project_id = %sproject_id AND pm.user_id = %s%s
 	)) OR (%sproject_id IS NOT NULL AND EXISTS (
 		SELECT 1 FROM projects p_own WHERE p_own.id = %sproject_id AND p_own.user_id = %s
-	))))`, prefix, prefix, userParam, prefix, prefix, userParam, memberRoleFilter, prefix, prefix, userParam)
+	))))`, prefix, prefix, userParam, TaskProjectOpenSQL(alias, userParam), prefix, prefix, userParam, memberRoleFilter, prefix, prefix, userParam)
 }
 
 // CanUserAccessTask reports whether userID can read the task and their effective write role.

@@ -236,6 +236,27 @@ func APIV1SignOutOtherDevices(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 }
 
+// signOutOtherSessions ends every other browser session of userID after a
+// change to how the account signs in (MFA on or off, a passkey removed), and
+// re-issues this browser's session so the caller stays signed in. The change
+// itself already succeeded, so failures here are logged, not returned.
+func signOutOtherSessions(w http.ResponseWriter, r *http.Request, userID int, why string) {
+	if _, err := storage.BumpSessionVersion(userID); err != nil {
+		fmt.Printf("%s: sign out other sessions: %v\n", why, err)
+		return
+	}
+	if utils.GetAPIAuthKind(r) != utils.AuthKindSession {
+		return
+	}
+	profile, err := storage.GetUserProfileByID(userID)
+	if err == nil {
+		err = establishSession(w, r, profile)
+	}
+	if err != nil {
+		fmt.Printf("%s: re-issue session: %v\n", why, err)
+	}
+}
+
 func refreshSessionProfile(w http.ResponseWriter, r *http.Request, p *storage.UserProfile) {
 	if p == nil {
 		return
